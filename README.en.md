@@ -41,7 +41,9 @@ The [preset catalogue](shared/phone-cards.js) is a snapshot dated 2026-09-26, no
 
 1. With `TG_BOT_TOKEN` and `TG_CHAT_ID` configured on the Worker, sign in to the deployed HTTPS dashboard and select **启用 TG 按钮续期** (enable Telegram renewal buttons). This registers `/api/telegram/webhook` on your site for button callbacks and bot commands.
 2. After completing the carrier’s required activity, choose **从到期日续期** to add a cycle to the *previous expiry date*, or **从今天续期** to add it to *today*. The buttons appear on advance, due-today and overdue reminders, not on automatic-extension results.
-3. The bot shows the new date, updates the original message and removes the buttons. The dashboard records Telegram as the source. Renewing (even to the same date), undoing a renewal, changing the expiry date or archiving the card invalidates the old buttons.
+3. The bot shows the new date, updates the original message and removes the buttons. The dashboard records Telegram as the source.
+
+Renewing (even to the same date), undoing a renewal, archiving a card or changing its number, expiry date, cycle, fee or currency invalidates old buttons. Turning the feature off and back on leaves old buttons disabled. Use `/search` with the phone number to get fresh buttons for a single card.
 
 In the configured chat, use `/due` for upcoming and overdue cards, `/stats` for totals, `/list` for active cards, or `/search keyword` to find a card.
 
@@ -154,6 +156,8 @@ The automated tests use local data and mock Telegram responses. They cover calen
 - **Retries.** Notices are deduplicated by card and Beijing calendar date. Sent and failed records are kept for 35 days. Each attempt rechecks the card: old alerts are skipped after deletion, archiving, muting or renewal. After fixing the bot settings, select **重试失败提醒** to retry alerts that are still valid. Relative-date reminders are valid only on the day they were generated; automatic-extension results with an absolute date can be retried on later days.
 
 ## Backups and card data
+
+After you save a change, the dashboard waits for the updated card list before allowing export. If the reload fails, select **刷新** (refresh) and check your changes before exporting. You can also back up a successfully loaded empty list.
 
 The browser encrypts backup files with AES; the password is not sent to the server. Legacy `version: "1.0"` backups are supported. Keep a strong password somewhere safe. On restore, the browser decrypts the cards and saves them through the current site’s API. Backup encryption is **not** end-to-end encryption of the server’s card data.
 

@@ -70,9 +70,10 @@ export function safeEqual(a, b) {
   return diff === 0;
 }
 
-// callback_data: r2<e|t>:<card version in base 36>:<card id>, at most 64 bytes.
-export function renewButtons(cardId, version) {
-  const data = (mode) => `r2${mode}:${version}:${cardId}`;
+// Buttons sent before the first disable have no generation suffix.
+export function renewButtons(cardId, version, generation = 0) {
+  const suffix = generation ? "." + generation.toString(36) : "";
+  const data = (mode) => `r2${mode}:${version}${suffix}:${cardId}`;
   if (new TextEncoder().encode(data("e")).length > 64) return null;
   return {
     inline_keyboard: [
@@ -86,14 +87,16 @@ export function renewButtons(cardId, version) {
 
 export function parseRenewCallback(data) {
   if (typeof data !== "string") return null;
-  const versioned = /^r2([et]):([0-9a-z]{1,11}):([A-Za-z0-9_-]{1,80})$/.exec(
-    data,
-  );
+  const versioned =
+    /^r2([et]):([0-9a-z]{1,11})(?:\.([0-9a-z]{1,11}))?:([A-Za-z0-9_-]{1,80})$/.exec(
+      data,
+    );
   if (versioned)
     return {
       mode: versioned[1] === "e" ? "fromExpiry" : "fromToday",
       version: versioned[2],
-      cardId: versioned[3],
+      ...(versioned[3] ? { generation: parseInt(versioned[3], 36) } : {}),
+      cardId: versioned[4],
     };
   // Previously sent date-only buttons can be used while a card is unversioned.
   const match = /^r([et]):(\d{4})(\d{2})(\d{2}):([A-Za-z0-9_-]{1,80})$/.exec(

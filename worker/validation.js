@@ -40,6 +40,13 @@ export function validDate(value) {
     throw new HttpError(400, e.message);
   }
 }
+export function checkedCycleDate(base, cycle, unit) {
+  try {
+    return addCalendarCycle(base, cycle, unit);
+  } catch (e) {
+    throw new HttpError(400, e.message);
+  }
+}
 function validTimestamp(value) {
   if (
     typeof value !== "string" ||
@@ -148,13 +155,7 @@ export function validateCard(value, { legacy = false } = {}) {
     throw new HttpError(400, "周期必须为 1–36500 的整数");
   if (!["day", "month", "quarter", "year"].includes(cycleUnit))
     throw new HttpError(400, "周期单位无效");
-  if (!noRenewal) {
-    try {
-      addCalendarCycle(startDate || expireDate, cycle, cycleUnit);
-    } catch (e) {
-      throw new HttpError(400, e.message);
-    }
-  }
+  if (!noRenewal) checkedCycleDate(startDate || expireDate, cycle, cycleUnit);
   const reminderDaysRaw =
     legacy &&
     typeof card.reminderDays === "string" &&

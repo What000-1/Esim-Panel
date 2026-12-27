@@ -750,7 +750,8 @@ test("notification delivery and retry discard stale notices but keep the new aut
 
 test("Telegram renew buttons renew once, only for the configured chat and secret", async (t) => {
   const expireDate = addCalendarCycle(todayString(), 3, "day");
-  const f = await fixture([{ ...sample, expireDate }]);
+  // Both the original reminder and the one after a month of renewal must be due.
+  const f = await fixture([{ ...sample, expireDate, reminderDays: 40 }]);
   t.after(f.close);
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -1168,8 +1169,194 @@ test("renew buttons are omitted when callback data would exceed 64 bytes", () =>
   assert.equal(renewButtons("x".repeat(80), "1"), null);
   assert.equal(renewButtons("x".repeat(59), "1"), null);
   assert(renewButtons("x".repeat(58), "1"));
+  assert.equal(renewButtons("x".repeat(58), "1", 1), null);
   assert(renewButtons("1700000000000", "1"));
   assert.equal(parseRenewCallback("rx:20260101:one"), null);
+});
+
+async function telegramButtons(t, f) {
+  let secret;
+  let button;
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (url.endsWith("/setWebhook")) secret = body.secret_token;
+    if (url.endsWith("/sendMessage"))
+      button = body.reply_markup.inline_keyboard[0][0].callback_data;
+    return Response.json({ ok: true });
+  });
+  async function toggle(enabled) {
+    const response = await f.request("/api/telegram/buttons", "POST", {
+      enabled,
+    });
+    assert.equal(response.status, 200);
+  }
+  async function webhook(payload) {
+    const response = await f.request("/api/telegram/webhook", "POST", payload, {
+      "X-Telegram-Bot-Api-Secret-Token": secret,
+    });
+    assert.equal(response.status, 200);
+  }
+  const message = { chat: { id: "fixture" }, message_id: 1, text: "/due" };
+  const press = (data) =>
+    webhook({ callback_query: { id: crypto.randomUUID(), data, message } });
+  await toggle(true);
+  return {
+    toggle,
+    press,
+    due: () => webhook({ message }),
+    button: () => button,
+  };
+}
+
+test("turning Telegram buttons off permanently invalidates old callbacks, including legacy ones", async (t) => {
+  const f = await fixture([{ ...sample, expireDate: todayString() }]);
+  t.after(f.close);
+  f.store.delete("card-version:one");
+  const tg = await telegramButtons(t, f);
+  await f.store.scheduleNotifications();
+  await f.store.alarm();
+  const old = tg.button();
+  assert(old);
+  await tg.toggle(false);
+  await tg.toggle(true);
+  await tg.press(old);
+  await tg.press("re:" + todayString().replaceAll("-", "") + ":one");
+  assert.deepEqual(f.store.cards()[0].renewalHistory, []);
+  await tg.due();
+  assert.notEqual(tg.button(), old);
+  await tg.press(tg.button());
+  assert.equal(f.store.cards()[0].renewalHistory.length, 1);
+});
+
+test("edits invalidate Telegram buttons without losing valid queued reminders", async (t) => {
+  const f = await fixture([
+    {
+      ...sample,
+      expireDate: addCalendarCycle(todayString(), 3),
+      renewCost: 5,
+      renewCurrency: "CNY",
+    },
+  ]);
+  t.after(f.close);
+  const tg = await telegramButtons(t, f);
+  await f.store.scheduleNotifications();
+  for (const change of [
+    { cycle: 6 },
+    { cycleUnit: "day" },
+    { renewCurrency: "USD" },
+    { renewCost: 80 },
+  ]) {
+    await tg.due();
+    const before = tg.button();
+    const edited = await f.request("/api/esims", "PUT", {
+      id: "one",
+      ...change,
+    });
+    assert.equal(edited.status, 200);
+    await tg.press(before);
+    assert.deepEqual(f.store.cards()[0].renewalHistory, []);
+  }
+  await f.store.alarm();
+  const old = tg.button();
+  assert.equal(parseRenewCallback(old).version, f.store.cardVersion("one"));
+  await f.request("/api/esims", "PUT", { id: "one", number: "+1 555" });
+  await tg.press(old);
+  assert.deepEqual(f.store.cards()[0].renewalHistory, []);
+  await tg.due();
+  await tg.press(tg.button());
+  const [record] = f.store.cards()[0].renewalHistory;
+  assert.equal(record.cost, 80);
+  assert.equal(record.currency, "USD");
+  assert.equal(record.cycle, 6);
+});
+
+test("delivery and retry recheck the reminder window and milestone settings", async (t) => {
+  const today = todayString();
+  const f = await fixture(
+    [3, 5, 7, 0].map((days) => ({
+      ...sample,
+      id: "day" + days,
+      expireDate: days ? addCalendarCycle(today, days) : today,
+    })),
+  );
+  t.after(f.close);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_url, opts) => {
+    sent.push(JSON.parse(opts.body).text);
+    return Response.json({ ok: true });
+  });
+  await f.store.scheduleNotifications();
+  const key = "notice:" + today + ":day5";
+  f.store.put(key, { ...f.store.get(key), status: "failed" });
+  for (const id of ["day3", "day0"])
+    await f.request("/api/esims", "PUT", { id, reminderDays: 0 });
+  await f.request("/api/esims/settings", "PUT", { notifyMode: "milestones" });
+  const retry = await f.request("/api/esims/notifications/retry", "POST", {});
+  assert.equal((await retry.json()).count, 0);
+  assert.equal(f.store.get(key), null);
+  for (let i = 0; i < 3; i++) await f.store.alarm();
+  assert.equal(sent.length, 2);
+  assert(sent.some((text) => text.includes("剩余 7 天")));
+  assert(sent.some((text) => text.includes("今天到期")));
+});
+
+test("overflowing single and batch renewals return input errors and leave all cards intact", async (t) => {
+  const f = await fixture([
+    sample,
+    {
+      ...sample,
+      id: "far",
+      startDate: "9998-12-01",
+      expireDate: "9999-12-01",
+      cycleUnit: "year",
+    },
+  ]);
+  t.after(f.close);
+  const before = f.store.cards();
+  for (const [path, target] of [
+    ["/api/esims", { id: "far" }],
+    ["/api/esims/batch", { ids: ["one", "far"] }],
+  ]) {
+    const reply = await f.request(path, "PUT", {
+      ...target,
+      renewMode: "fromExpiry",
+    });
+    assert.equal(reply.status, 400);
+    assert.match((await reply.json()).message, /日期超出范围/);
+    assert.deepEqual(f.store.cards(), before);
+  }
+});
+
+test("CNY and RMB stay at par, and stale rate editors cannot overwrite newer rates", async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const rates = { CNY: 2, RMB: 3, USD: 6 };
+  f.store.put("settings:notifications", { exchangeRates: rates });
+  const status = async () => (await f.request("/api/esims/status")).json();
+  const initial = await status();
+  assert.deepEqual(initial.exchangeRates, { USD: 6 });
+  const summary = summarizeCosts(
+    [
+      {
+        renewalHistory: [
+          { cost: 100, currency: "CNY" },
+          { cost: 10, currency: "RMB" },
+        ],
+      },
+    ],
+    { rates },
+  );
+  assert.equal(summary.spent.totalCny, 110);
+  const save = (exchangeRates) =>
+    f.request("/api/esims/settings", "PUT", {
+      exchangeRates,
+      ratesRevision: initial.ratesRevision,
+    });
+  for (const code of [" cny ", "Rmb"])
+    assert.equal((await save({ [code]: 2 })).status, 400);
+  assert.equal((await save({ TRY: 0.21 })).status, 200);
+  assert.equal((await save({ USD: 7.25 })).status, 409);
+  assert.deepEqual((await status()).exchangeRates, { TRY: 0.21 });
 });
 
 test("historical expenses without a currency stay unknown when the card default changes", async (t) => {

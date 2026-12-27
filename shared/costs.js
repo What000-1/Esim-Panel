@@ -30,11 +30,16 @@ export const DEFAULT_CNY_RATES = {
   BRL: 1.24,
 };
 
+export function isCnyCode(code) {
+  return code === "CNY" || code === "RMB";
+}
+
 export function resolveCnyRates(customRates = {}) {
   const merged = { ...DEFAULT_CNY_RATES };
   if (customRates && typeof customRates === "object") {
     for (const [key, val] of Object.entries(customRates)) {
       const code = String(key).trim().toUpperCase();
+      if (isCnyCode(code)) continue;
       if (code && typeof val === "number" && Number.isFinite(val) && val > 0)
         merged[code] = val;
     }

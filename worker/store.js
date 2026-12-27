@@ -2,18 +2,14 @@ import {
   HttpError,
   MAX_CARDS,
   MAX_RENEWAL_HISTORY,
+  checkedCycleDate,
   readJSON,
   validId,
   validateCard,
   validateList,
 } from "./validation.js";
-import {
-  todayString,
-  addCalendarCycle,
-  daysBetween,
-  cycleDays,
-} from "../shared/dates.js";
-import { summarizeCosts } from "../shared/costs.js";
+import { todayString, daysBetween, cycleDays } from "../shared/dates.js";
+import { isCnyCode, summarizeCosts } from "../shared/costs.js";
 import {
   sendTelegram,
   telegramApi,
@@ -30,6 +26,15 @@ const json = (value, status = 200, headers = {}) =>
 const now = () => Date.now();
 const CARD_VERSION_PREFIX = "card-version:";
 const LEGACY_CARD_VERSION = "0";
+// A single version covers both uses until a change affects only the button.
+const buttonVersion = (value) => value?.button ?? value ?? LEGACY_CARD_VERSION;
+function shouldNotifyUpcoming(days, reminderDays, mode) {
+  return (
+    days > 0 &&
+    days <= reminderDays &&
+    (mode === "daily" || days === reminderDays || [7, 3, 1].includes(days))
+  );
+}
 const revisionHeaders = (revision) => ({
   ETag: `"${revision}"`,
   "X-Data-Revision": String(revision),
@@ -101,7 +106,14 @@ export class EsimStore {
     return this.get("revision") || 0;
   }
   cardVersion(id) {
-    return this.get(CARD_VERSION_PREFIX + id) ?? LEGACY_CARD_VERSION;
+    return buttonVersion(this.get(CARD_VERSION_PREFIX + id));
+  }
+  noticeVersion(id) {
+    const value = this.get(CARD_VERSION_PREFIX + id);
+    return value?.notice ?? value ?? LEGACY_CARD_VERSION;
+  }
+  buttonGeneration() {
+    return this.get("telegram:button-generation") ?? 0;
   }
   saveCards(cards, renewalChanges = new Set()) {
     const revision = this.revision() + 1;
@@ -119,11 +131,25 @@ export class EsimStore {
       if (
         !old ||
         old.expireDate !== card.expireDate ||
+        (old.number ?? "") !== card.number ||
         !!old.archived !== card.archived ||
         !!old.noRenewal !== card.noRenewal ||
         renewalChanges.has(card.id)
-      )
+      ) {
         this.put(CARD_VERSION_PREFIX + card.id, version);
+      } else if (
+        old.cycle !== card.cycle ||
+        (old.cycleUnit ?? "day") !== card.cycleUnit ||
+        (old.renewCost ?? null) !== card.renewCost ||
+        (old.renewCurrency ?? "") !== card.renewCurrency
+      ) {
+        // A price or cycle edit invalidates old buttons, but a pending
+        // countdown for the same number and expiry should still be delivered.
+        this.put(CARD_VERSION_PREFIX + card.id, {
+          notice: this.noticeVersion(card.id),
+          button: version,
+        });
+      }
       this.put(key, card);
     }
     for (const key of previous.keys())
@@ -218,7 +244,9 @@ export class EsimStore {
           (row) => row.value.status === "failed",
         );
         const retryable = new Set(
-          failed.filter((row) => this.noticeIsCurrent(row)).map((row) => row.key),
+          failed
+            .filter((row) => this.noticeIsCurrent(row))
+            .map((row) => row.key),
         );
         if (retryable.size) await this.ctx.storage.setAlarm(now() + 1100);
         this.transaction(() => {
@@ -256,6 +284,13 @@ export class EsimStore {
           next.notifyMode = body.notifyMode;
         }
         if (body.exchangeRates !== undefined) {
+          // Settings have their own revision, independent of card edits.
+          const revision = current.ratesRevision ?? 0;
+          if (
+            body.ratesRevision !== undefined &&
+            body.ratesRevision !== revision
+          )
+            throw new HttpError(409, "汇率已更新，请刷新面板后重新设置");
           if (
             !body.exchangeRates ||
             typeof body.exchangeRates !== "object" ||
@@ -268,6 +303,8 @@ export class EsimStore {
           const cleaned = {};
           for (const [rawKey, val] of entries) {
             const code = String(rawKey).trim().toUpperCase();
+            if (isCnyCode(code))
+              throw new HttpError(400, "人民币汇率固定为 1，不能自定义");
             if (!/^[A-Z0-9]{1,10}$/.test(code))
               throw new HttpError(400, `币种代码无效：${rawKey}`);
             if (
@@ -280,6 +317,7 @@ export class EsimStore {
             cleaned[code] = Math.round(val * 1000000) / 1000000;
           }
           next.exchangeRates = cleaned;
+          next.ratesRevision = revision + 1;
         }
         if (body.notifyMode === undefined && body.exchangeRates === undefined)
           throw new HttpError(400, "缺少要保存的设置项");
@@ -288,6 +326,7 @@ export class EsimStore {
           success: true,
           notifyMode: this.notifyMode(),
           exchangeRates: this.exchangeRates(),
+          ratesRevision: next.ratesRevision ?? 0,
         });
       }
       if (path === "/api/esims/status" && request.method === "GET") {
@@ -303,6 +342,7 @@ export class EsimStore {
           telegramButtons: !!this.get("telegram:webhook"),
           notifyMode: this.notifyMode(),
           exchangeRates: this.exchangeRates(),
+          ratesRevision: this.get("settings:notifications")?.ratesRevision ?? 0,
         });
       }
       if (path === "/api/esims" && request.method === "GET")
@@ -412,9 +452,13 @@ export class EsimStore {
   }
   exchangeRates() {
     const rates = this.get("settings:notifications")?.exchangeRates;
-    return rates && typeof rates === "object" && !Array.isArray(rates)
-      ? rates
-      : {};
+    if (!rates || typeof rates !== "object" || Array.isArray(rates)) return {};
+    // Older versions allowed saving base-currency overrides.
+    return Object.fromEntries(
+      Object.entries(rates).filter(
+        ([code]) => !isCnyCode(code.trim().toUpperCase()),
+      ),
+    );
   }
   renew(card, mode, source, costOverride) {
     if (card.noRenewal) throw new HttpError(400, "该卡无需保号，不能续期");
@@ -423,7 +467,7 @@ export class EsimStore {
     if (!["manual", "batch", "auto", "telegram"].includes(source))
       throw new HttpError(400, "续期来源无效");
     const base = mode === "fromExpiry" ? card.expireDate : todayString();
-    const newExpireDate = addCalendarCycle(base, card.cycle, card.cycleUnit);
+    const newExpireDate = checkedCycleDate(base, card.cycle, card.cycleUnit);
     // Auto-renew only changes the date on the dashboard; it does not pay.
     const cost =
       source === "auto"
@@ -505,7 +549,15 @@ export class EsimStore {
           );
         } else {
           await telegramApi(this.env, "deleteWebhook", {});
-          await this.serial(() => this.delete("telegram:webhook"));
+          await this.serial(() =>
+            this.transaction(() => {
+              this.delete("telegram:webhook");
+              this.put(
+                "telegram:button-generation",
+                this.buttonGeneration() + 1,
+              );
+            }),
+          );
         }
       } catch (e) {
         if (e instanceof HttpError) throw e;
@@ -614,7 +666,11 @@ export class EsimStore {
       let nextReply;
       let nextRenewed = null;
       if (!this.get("telegram:webhook")) nextReply = "按钮续期已关闭";
-      else if (!parsedAction) nextReply = "按钮已失效";
+      else if (
+        !parsedAction ||
+        (parsedAction.generation ?? 0) !== this.buttonGeneration()
+      )
+        nextReply = "按钮已失效，请重新获取提醒";
       else if (!card) nextReply = "卡片不存在或已删除";
       else if (card.noRenewal) nextReply = "该卡无需保号";
       else if (card.archived) nextReply = "该卡已归档，按钮已失效";
@@ -624,7 +680,7 @@ export class EsimStore {
           : this.cardVersion(card.id) !== LEGACY_CARD_VERSION ||
             card.expireDate !== parsedAction.expireDate
       )
-        nextReply = `该卡状态已变更，当前到期日 ${card.expireDate}，未重复操作`;
+        nextReply = `该卡状态已变更，当前到期日 ${card.expireDate}，未重复操作，请重新查询`;
       else {
         try {
           nextRenewed = this.renew(card, parsedAction.mode, "telegram");
@@ -685,8 +741,12 @@ export class EsimStore {
       return {
         cards: this.cards(),
         rates: this.exchangeRates(),
+        generation: this.buttonGeneration(),
         versions: new Map(
-          this.list(CARD_VERSION_PREFIX).map(({ key, value }) => [key, value]),
+          this.list(CARD_VERSION_PREFIX).map(({ key, value }) => [
+            key,
+            buttonVersion(value),
+          ]),
         ),
       };
     });
@@ -695,7 +755,9 @@ export class EsimStore {
     const buttonsFor = (card) =>
       renewButtons(
         card.id,
-        state.versions.get(CARD_VERSION_PREFIX + card.id) ?? LEGACY_CARD_VERSION,
+        state.versions.get(CARD_VERSION_PREFIX + card.id) ??
+          LEGACY_CARD_VERSION,
+        state.generation,
       );
     const send = (text, extra = {}) =>
       sendTelegram(this.env, text, extra).catch((e) =>
@@ -974,12 +1036,6 @@ export class EsimStore {
             console.error("Auto renewal failed", index, e.message);
           }
         }
-        const shouldNotifyUpcoming =
-          days > 0 &&
-          days <= card.reminderDays &&
-          (notifyMode === "daily" ||
-            days === card.reminderDays ||
-            [7, 3, 1].includes(days));
         if (renewed) {
           validCards[validCards.length - 1] = renewed;
           renewalChanges.add(card.id);
@@ -992,7 +1048,7 @@ export class EsimStore {
           message = `⚠️ 自动延期失败\n${detail}到期：${card.expireDate}\n请手动检查周期设置并完成保号操作。`;
         else if (days === 0)
           message = `🚨 今天到期\n${detail}请立即处理保号操作。`;
-        else if (shouldNotifyUpcoming)
+        else if (shouldNotifyUpcoming(days, card.reminderDays, notifyMode))
           message = `⚠️ 保号提醒\n${detail}到期：${card.expireDate}\n剩余 ${days} 天。`;
         else if (days < 0 && Math.abs(days) % 7 === 0)
           message = `❌ 已过期 ${-days} 天\n${detail}`;
@@ -1025,7 +1081,7 @@ export class EsimStore {
       if (changed) this.saveCards(validCards, renewalChanges);
       bad.forEach((row) => this.put("quarantine:" + crypto.randomUUID(), row));
       for (const { key, cardId, value } of notices)
-        this.put(key, { ...value, cardVersion: this.cardVersion(cardId) });
+        this.put(key, { ...value, cardVersion: this.noticeVersion(cardId) });
       // Failed notices are kept for retry, but not forever.
       for (const row of this.list("notice:"))
         if (
@@ -1048,20 +1104,32 @@ export class EsimStore {
     if (timed && date !== todayString()) return false;
     const card = this.get("card:" + cardId);
     const expireDate = value.expireDate ?? value.renew?.expireDate;
+    if (
+      !card ||
+      card.archived ||
+      card.noRenewal ||
+      card.muteReminders ||
+      (value.cardVersion ?? LEGACY_CARD_VERSION) !==
+        this.noticeVersion(cardId) ||
+      (expireDate != null && card.expireDate !== expireDate)
+    )
+      return false;
+    if (!timed) return true;
+    const days = daysBetween(date, card.expireDate);
     return (
-      !!card &&
-      !card.archived &&
-      !card.noRenewal &&
-      !card.muteReminders &&
-      (value.cardVersion ?? LEGACY_CARD_VERSION) === this.cardVersion(cardId) &&
-      (expireDate == null || card.expireDate === expireDate)
+      days <= 0 ||
+      shouldNotifyUpcoming(days, card.reminderDays ?? 15, this.notifyMode())
     );
   }
   // Buttons are decided at send time: only with the webhook on and the card unrenewed.
   renewMarkup(notice) {
     if (!notice.renew || !this.get("telegram:webhook")) return {};
     const { cardId } = notice.renew;
-    const markup = renewButtons(cardId, this.cardVersion(cardId));
+    const markup = renewButtons(
+      cardId,
+      this.cardVersion(cardId),
+      this.buttonGeneration(),
+    );
     return markup ? { reply_markup: markup } : {};
   }
   async arm() {

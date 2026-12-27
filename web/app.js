@@ -1,14 +1,20 @@
 // API 路由前缀
 const WORKER_API_URL = "/api/esims";
+const CARD_WRITE_PATHS = new Set([
+  WORKER_API_URL,
+  WORKER_API_URL + "/batch",
+  WORKER_API_URL + "/import",
+]);
 let esimData = [];
 let dataRevision = null;
+let lastWriteRevision = null;
 let fetchGeneration = 0;
 let sessionGeneration = 0;
-let mutationBusy = false;
+let pendingMutation = null;
 let editingRevision = null;
+let formTarget = null;
 let importTarget = null;
 let countdownInterval;
-let editingId = null;
 let batchMode = false;
 let selectedIds = new Set();
 let currentSort = { key: "remainDays", asc: true };
@@ -26,7 +32,8 @@ let telegramButtonsEnabled = false; // 服务端是否已为提醒消息启用�
 let statusFilter = "all"; // all | safe | warning | danger | noRenewal | archived
 let tagFilter = "";
 let notifyMode = "daily";
-let customExchangeRates = {};
+let ratesSnapshot = null;
+let editingRatesSnapshot = null;
 let quarantineItems = [];
 
 function applyTheme(dark) {
@@ -102,21 +109,36 @@ function normalizeRevision(value) {
   if (match) return match[1];
   return /^\d+$/.test(value.trim()) ? value.trim() : null;
 }
+function responseRevision(response) {
+  return normalizeRevision(
+    response.headers.get("X-Data-Revision") || response.headers.get("ETag"),
+  );
+}
 async function apiRequest(url, options = {}) {
+  const generation = sessionGeneration;
   const response = await fetch(url, options);
+  if (generation !== sessionGeneration) {
+    response.body?.cancel().catch(() => {});
+    throw new Error("登录状态已变更");
+  }
   if (!response.ok) {
-    if (response.status === 401) await logout(false);
+    if (
+      response.status === 401 &&
+      options.headers?.Authorization === getAuthHeaders().Authorization
+    )
+      await logout(false);
     const error = await response.json().catch(() => ({}));
     throw new Error(error.message || "操作失败，请稍后重试");
   }
   return response;
 }
 async function mutate(url, method, body, revision = dataRevision) {
-  if (mutationBusy) throw new Error("上一项操作尚未完成，请稍候");
-  mutationBusy = true;
+  if (pendingMutation) throw new Error("上一项操作尚未完成，请稍候");
+  const generation = sessionGeneration;
+  pendingMutation = url;
   try {
     const normalizedRevision = normalizeRevision(revision);
-    return await apiRequest(url, {
+    const response = await apiRequest(url, {
       method,
       headers: {
         ...getAuthHeaders(),
@@ -129,8 +151,16 @@ async function mutate(url, method, body, revision = dataRevision) {
       },
       body: JSON.stringify(body),
     });
+    if (generation === sessionGeneration && CARD_WRITE_PATHS.has(url)) {
+      // The old list cannot be exported while a post-write reload is pending
+      // or failed. Also discard any list request started before the write.
+      fetchGeneration++;
+      dataRevision = null;
+      lastWriteRevision = responseRevision(response);
+    }
+    return response;
   } finally {
-    mutationBusy = false;
+    if (generation === sessionGeneration) pendingMutation = null;
   }
 }
 
@@ -175,6 +205,7 @@ async function sendAuthCode() {
 }
 
 async function verifyCode() {
+  const generation = sessionGeneration;
   const code = document.getElementById("authCode").value.trim();
   const challengeId = sessionStorage.getItem("esim_challenge_id");
   if (!/^\d{6}$/.test(code) || !challengeId)
@@ -190,8 +221,10 @@ async function verifyCode() {
       body: JSON.stringify({ code, challengeId }),
     });
     const data = await response.json();
+    if (generation !== sessionGeneration) return;
     if (!response.ok || !data.success)
       throw new Error(data.message || "验证失败");
+    sessionGeneration++;
     sessionStorage.setItem("esim_auth_token", data.token);
     sessionStorage.removeItem("esim_challenge_id");
     document.getElementById("authCode").value = "";
@@ -232,15 +265,18 @@ async function logout(revoke = true) {
   const headers = getAuthHeaders();
   fetchGeneration++;
   sessionGeneration++;
+  pendingMutation = null;
   sessionStorage.removeItem("esim_auth_token");
   sessionStorage.removeItem("esim_challenge_id");
   esimData = [];
   cardRenderCache.clear();
   clearTimeout(searchTimer);
   dataRevision = null;
+  lastWriteRevision = null;
   selectedIds.clear();
   batchMode = false;
-  editingId = null;
+  editingRevision = null;
+  formTarget = null;
   renewTarget = null;
   renewalHistoryTarget = null;
   importTarget = null;
@@ -259,8 +295,22 @@ async function logout(revoke = true) {
   statusFilter = "all";
   tagFilter = "";
   notifyMode = "daily";
-  customExchangeRates = {};
+  ratesSnapshot = null;
+  editingRatesSnapshot = null;
+  editingRatesDraft = {};
   quarantineItems = [];
+  for (const id of [
+    "quarantineList",
+    "renewalHistoryTitle",
+    "renewalHistorySummary",
+    "renewalHistoryList",
+    "renewSimInfo",
+    "renewBatchPreview",
+    "renewPreviewToday",
+    "renewPreviewExpiry",
+    "ratesList",
+  ])
+    document.getElementById(id).replaceChildren();
   document.getElementById("cost-summary").classList.add("hidden");
   document.getElementById("cost-summary").replaceChildren();
   document.getElementById("status-filter-container").replaceChildren();
@@ -278,11 +328,21 @@ async function logout(revoke = true) {
   ])
     hideDialog(id);
   document.getElementById("addForm").reset();
+  document.getElementById("submitBtn").disabled = false;
+  document.getElementById("submitBtn").textContent = "保存并监控";
+  populatePhoneCards("", "");
+  document.getElementById("simName").dataset.presetBrand = "";
+  updatePhoneCardHint();
+  simCurrencyPicker.reset();
+  renewalCurrencyPicker.reset();
   for (const id of [
     "exportPassword",
     "importPassword",
     "importFile",
     "authCode",
+    "renewCostInput",
+    "newRateCode",
+    "newRateValue",
   ])
     document.getElementById(id).value = "";
   document.getElementById("loginBtn").disabled = false;
@@ -388,6 +448,8 @@ function visibleSelectedEsims() {
 }
 
 function filterAndRender() {
+  // A refresh may have removed the last card matching a dynamic filter.
+  renderFilterBars();
   renderCards(filteredEsims());
 }
 
@@ -522,16 +584,21 @@ async function fetchEsimData() {
       !sessionStorage.getItem("esim_auth_token")
     )
       return;
+    const revision = responseRevision(response);
+    if (
+      lastWriteRevision &&
+      (!revision || Number(revision) < Number(lastWriteRevision))
+    )
+      throw new Error("尚未加载到最新的卡片数据");
     esimData = cards;
-    dataRevision = normalizeRevision(
-      response.headers.get("X-Data-Revision") || response.headers.get("ETag"),
-    );
+    dataRevision = revision;
     selectedIds = new Set(
       [...selectedIds].filter((id) => cards.some((card) => card.id === id)),
     );
     document.getElementById("login-container").classList.add("hidden");
     document.getElementById("main-container").classList.remove("hidden");
     filterAndRender();
+    const ratesAtRequest = ratesSnapshot;
     const statusResponse = await apiRequest(WORKER_API_URL + "/status", {
       headers: getAuthHeaders(),
     });
@@ -554,10 +621,12 @@ async function fetchEsimData() {
       .getElementById("retryNotificationsBtn")
       .classList.toggle("hidden", !status.failedNotifications);
     notifyMode = status.notifyMode === "milestones" ? "milestones" : "daily";
-    customExchangeRates =
-      status.exchangeRates && typeof status.exchangeRates === "object"
-        ? status.exchangeRates
-        : {};
+    if (ratesAtRequest === ratesSnapshot) {
+      ratesSnapshot = {
+        rates: status.exchangeRates || {},
+        revision: status.ratesRevision,
+      };
+    }
     renderCostSummary();
     setTelegramButtonsState(!!status.telegramButtons);
   } catch (e) {
@@ -601,6 +670,8 @@ function renderFilterBars() {
     for (const tag of sim.tags || []) allTags.add(tag);
   }
   if (tagFilter && !allTags.has(tagFilter)) tagFilter = "";
+  if (["archived", "noRenewal"].includes(statusFilter) && !counts[statusFilter])
+    statusFilter = "all";
   const pills = [
     { key: "all", label: `全部活跃 (${counts.all})`, dot: "bg-blue-500" },
     {
@@ -664,7 +735,7 @@ function renderCostSummary() {
   const el = document.getElementById("cost-summary");
   const summary = summarizeCosts(esimData, {
     getCycleDays: cycleDays,
-    rates: customExchangeRates,
+    rates: ratesSnapshot?.rates,
   });
   if (!summary.annual.byCurrency.size && !summary.spent.byCurrency.size) {
     el.classList.add("hidden");
@@ -677,7 +748,7 @@ function renderCostSummary() {
     ]
       .map(([cur, val]) => `${escapeHTML(cur)} ${Number(val.toFixed(2))}`)
       .join(" + ")}</span>`;
-    if (bucket.totalCny === null) return items;
+    if (!ratesSnapshot || bucket.totalCny === null) return items;
     const unmappedNote = bucket.unmapped.length
       ? `，未含 ${bucket.unmapped.map(escapeHTML).join("、")}`
       : "";
@@ -696,6 +767,7 @@ function renderCostSummary() {
     `<button type="button" data-open-rates class="ml-auto inline-flex items-center gap-1.5 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-300 font-semibold px-3 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700 transition-colors shadow-sm"><i class="fa-solid fa-sliders"></i>汇率设置</button>`,
   );
   el.innerHTML = parts.join("");
+  el.querySelector("[data-open-rates]").disabled = !ratesSnapshot;
   el.classList.remove("hidden");
 }
 
@@ -705,7 +777,6 @@ function renderCards(esims) {
   updateCurrentDate();
   renderStats();
   renderCostSummary();
-  renderFilterBars();
 
   // Keep filtered-out cards reusable, but release deleted cards and old sessions.
   const liveIds = new Set(esimData.map((sim) => sim.id));
@@ -968,15 +1039,28 @@ function renderCards(esims) {
   updateSelectedCount();
 }
 
+// Commas normally separate tags. Escape literal commas and backslashes so
+// imported tags remain editable without changing their boundaries.
+function formatTags(tags) {
+  return tags.map((tag) => tag.replace(/[\\,，]/g, "\\$&")).join(", ");
+}
+
+function parseTags(text) {
+  return (text.match(/(?:\\[\\,，]|[^,，])+/g) || [])
+    .map((tag) => tag.replace(/\\([\\,，])/g, "$1").trim())
+    .filter(Boolean);
+}
+
 async function submitForm(e) {
   e.preventDefault();
+  const target = formTarget;
+  const generation = sessionGeneration;
   const btn = document.getElementById("submitBtn");
+  if (!target || btn.disabled) return;
   btn.disabled = true;
   btn.textContent = "保存中...";
-  const tags = (document.getElementById("simTags").value || "")
-    .split(/[,，]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  const tagsText = document.getElementById("simTags").value;
+  const remark = document.getElementById("simRemark").value;
   const renewCostRaw = document.getElementById("simRenewCost").value;
   const payload = {
     brandId: document.getElementById("simBrand").value,
@@ -992,7 +1076,7 @@ async function submitForm(e) {
     balance: document.getElementById("simBalance").value,
     renewCost: renewCostRaw === "" ? null : Number(renewCostRaw),
     renewCurrency: simCurrencyPicker.value,
-    tags,
+    ...(tagsText !== target.tagsText ? { tags: parseTags(tagsText) } : {}),
     startDate: document.getElementById("simStartDate").value || null,
     expireDate: document.getElementById("simExpire").value || null,
     cycle:
@@ -1004,34 +1088,36 @@ async function submitForm(e) {
       document.getElementById("simReminderDays").value === ""
         ? 15
         : Number(document.getElementById("simReminderDays").value),
-    remark: document.getElementById("simRemark").value,
+    ...(remark !== target.remark ? { remark } : {}),
     autoRenew:
       document.getElementById("simAutoRenew").checked &&
       !document.getElementById("simAutoRenew").disabled,
-    ...(editingId ? { id: editingId } : {}),
+    ...(target.card ? { id: target.card.id } : {}),
   };
   try {
     await mutate(
       WORKER_API_URL,
-      editingId ? "PUT" : "POST",
+      target.card ? "PUT" : "POST",
       payload,
-      editingId ? editingRevision : dataRevision,
+      target.card ? editingRevision : dataRevision,
     );
-    closeModal();
+    if (generation !== sessionGeneration) return;
+    if (formTarget === target) closeModal();
     await fetchEsimData();
+    // A different draft opened while this write was in flight. It can use
+    // the new revision only if its own stored record has not changed.
+    if (generation === sessionGeneration && formTarget?.card && dataRevision) {
+      const current = esimData.find((sim) => sim.id === formTarget.card.id);
+      if (JSON.stringify(current) === JSON.stringify(formTarget.card))
+        editingRevision = dataRevision;
+    }
   } catch (e) {
-    alert(e.message);
+    if (generation === sessionGeneration) alert(e.message);
   } finally {
-    btn.textContent = "保存并监控";
-    btn.disabled = false;
-  }
-}
-
-function previewRenewDate(base, cycle, unit) {
-  try {
-    return "新到期日：" + addCalendarCycle(base, cycle, unit);
-  } catch (e) {
-    return "无法计算新到期日：" + e.message;
+    if (generation === sessionGeneration) {
+      btn.textContent = "保存并监控";
+      btn.disabled = false;
+    }
   }
 }
 
@@ -1041,16 +1127,6 @@ function openRenewModal(id) {
   renewTarget = { ...sim, isBatch: false, revision: dataRevision };
   document.getElementById("renewSimInfo").textContent =
     sim.name + " | 周期: " + sim.cycle + " " + getCycleUnitLabel(sim.cycleUnit);
-  document.getElementById("renewPreviewExpiry").textContent = previewRenewDate(
-    sim.expireDate,
-    sim.cycle,
-    sim.cycleUnit,
-  );
-  document.getElementById("renewPreviewToday").textContent = previewRenewDate(
-    todayString(),
-    sim.cycle,
-    sim.cycleUnit,
-  );
   document.getElementById("renewBatchPreview").classList.add("hidden");
   document.getElementById("renewCostBox").classList.remove("hidden");
   document.getElementById("renewCostInput").value = sim.renewCost ?? "";
@@ -1058,6 +1134,7 @@ function openRenewModal(id) {
   document.querySelector(
     'input[name="renewMode"][value="fromExpiry"]',
   ).checked = true;
+  updateRenewPreview();
   showDialog("renewModal");
 }
 
@@ -1084,23 +1161,42 @@ function openBatchRenewModal(selected, visible) {
 }
 
 function updateRenewPreview() {
-  if (!renewTarget?.isBatch) return;
+  if (!renewTarget) return false;
   const mode = document.querySelector('input[name="renewMode"]:checked').value;
   const today = todayString();
-  const box = document.getElementById("renewBatchPreview");
-  box.innerHTML = renewTarget.cards
-    .map((card) => {
-      const base = mode === "fromExpiry" ? card.expireDate : today;
-      let next;
-      try {
-        next = addCalendarCycle(base, card.cycle, card.cycleUnit);
-      } catch (e) {
-        next = e.message;
-      }
-      return `<div class="flex justify-between gap-2"><span class="font-semibold text-slate-700 dark:text-slate-200 truncate">${escapeHTML(card.name)}</span><span class="text-blue-600 dark:text-sky-400 font-mono tabular-nums flex-shrink-0">${escapeHTML(card.expireDate)} → ${escapeHTML(next)}</span></div>`;
-    })
-    .join("");
-  box.classList.remove("hidden");
+  let valid = true;
+  function preview(card, method) {
+    const base = method === "fromExpiry" ? card.expireDate : today;
+    try {
+      const date = addCalendarCycle(base, card.cycle, card.cycleUnit);
+      return renewTarget.isBatch ? date : "新到期日：" + date;
+    } catch (e) {
+      if (mode === method) valid = false;
+      return "无法计算新到期日：" + e.message;
+    }
+  }
+  if (!renewTarget.isBatch) {
+    document.getElementById("renewPreviewExpiry").textContent = preview(
+      renewTarget,
+      "fromExpiry",
+    );
+    document.getElementById("renewPreviewToday").textContent = preview(
+      renewTarget,
+      "fromToday",
+    );
+  } else {
+    const box = document.getElementById("renewBatchPreview");
+    box.innerHTML = renewTarget.cards
+      .map((card) => {
+        const next = preview(card, mode);
+        return `<div class="flex justify-between gap-2"><span class="font-semibold text-slate-700 dark:text-slate-200 truncate">${escapeHTML(card.name)}</span><span class="text-blue-600 dark:text-sky-400 font-mono tabular-nums flex-shrink-0">${escapeHTML(card.expireDate)} → ${escapeHTML(next)}</span></div>`;
+      })
+      .join("");
+    box.classList.remove("hidden");
+  }
+  document.getElementById("confirmRenewBtn").disabled =
+    !valid || !!renewTarget.saving;
+  return valid;
 }
 
 function closeRenewModal() {
@@ -1110,11 +1206,11 @@ function closeRenewModal() {
 
 async function confirmRenew() {
   const target = renewTarget;
-  if (!target) return;
+  if (!target || target.saving || !updateRenewPreview()) return;
   const generation = sessionGeneration;
   const mode = document.querySelector('input[name="renewMode"]:checked').value;
   const btn = document.getElementById("confirmRenewBtn");
-  if (btn.disabled) return;
+  target.saving = true;
   btn.disabled = true;
   try {
     if (target.isBatch) {
@@ -1130,7 +1226,8 @@ async function confirmRenew() {
     } else {
       const costInput = document.getElementById("renewCostInput");
       if (
-        !costInput.reportValidity() || !renewalCurrencyPicker.reportValidity()
+        !costInput.reportValidity() ||
+        !renewalCurrencyPicker.reportValidity()
       )
         return;
       const costRaw = costInput.value;
@@ -1156,9 +1253,10 @@ async function confirmRenew() {
     if (renewTarget === target) closeRenewModal();
     await fetchEsimData();
   } catch (e) {
-    alert(e.message);
+    if (generation === sessionGeneration) alert(e.message);
   } finally {
-    btn.disabled = false;
+    target.saving = false;
+    if (renewTarget === target) updateRenewPreview();
   }
 }
 
@@ -1274,8 +1372,7 @@ async function deleteEsim(id) {
 function shouldUseInitialCycle(preset, cycle, unit, cycleWasEdited) {
   if (!preset?.initialCycle || cycleWasEdited) return false;
   if (cycle !== preset.cycle || unit !== preset.unit) return false;
-  if (!editingId) return true;
-  const editingCard = esimData.find((s) => s.id === editingId);
+  const editingCard = formTarget?.card;
   if (!editingCard || editingCard.brandId !== preset.id) return true;
   if (editingCard.renewalHistory?.length) return false;
   if (editingCard.startDate && editingCard.expireDate) {
@@ -1577,7 +1674,7 @@ function setStartDateField(startDate, isNew = false) {
 }
 
 function openModal() {
-  editingId = null;
+  formTarget = {};
   document.getElementById("modalTitle").innerHTML =
     '<i class="fa-solid fa-circle-plus text-blue-600"></i> 新增 eSIM';
   document.getElementById("addForm").reset();
@@ -1605,7 +1702,6 @@ function openEditModal(id) {
   const sim = esimData.find((s) => s.id === id);
   if (!sim) return;
 
-  editingId = id;
   editingRevision = dataRevision;
   document.getElementById("modalTitle").innerHTML =
     '<i class="fa-solid fa-pen-to-square text-green-600"></i> 编辑 eSIM';
@@ -1618,7 +1714,7 @@ function openEditModal(id) {
   updatePhoneCardHint();
   document.getElementById("simNumber").value = sim.number || "";
   document.getElementById("simAccount").value = sim.account || "";
-  document.getElementById("simTags").value = (sim.tags || []).join(", ");
+  document.getElementById("simTags").value = formatTags(sim.tags || []);
   document.getElementById("simBalance").value = sim.balance || "";
   document.getElementById("simRenewCost").value = sim.renewCost ?? "";
   simCurrencyPicker.reset(sim.renewCurrency ?? "");
@@ -1626,6 +1722,12 @@ function openEditModal(id) {
   document.getElementById("simCycle").value = sim.cycle ?? "";
   document.getElementById("simCycleUnit").value = sim.cycleUnit || "day";
   document.getElementById("simRemark").value = sim.remark || "";
+  // Capture the actual form values after browser newline normalization.
+  formTarget = {
+    card: sim,
+    tagsText: document.getElementById("simTags").value,
+    remark: document.getElementById("simRemark").value,
+  };
   document.getElementById("simExpire").value = sim.expireDate || "";
   document.getElementById("simAutoRenew").checked = !!sim.autoRenew;
   document.getElementById("simMuteReminders").checked = !!sim.muteReminders;
@@ -1639,8 +1741,8 @@ function openEditModal(id) {
 }
 
 function closeModal() {
+  formTarget = null;
   hideDialog("addModal");
-  editingId = null;
 }
 
 function openExportModal() {
@@ -1680,6 +1782,8 @@ function closeImportModal() {
 }
 
 function exportData() {
+  if (CARD_WRITE_PATHS.has(pendingMutation))
+    return alert("请等待保存完成后再导出备份。");
   if (!dataRevision) return alert("请先成功加载卡片列表，再导出备份。");
   const pwd = document.getElementById("exportPassword").value;
   if (!pwd) return alert("请输入加密密码！");
@@ -1910,11 +2014,14 @@ function toggleBackupMenu(force) {
   document.getElementById("backupMenu").classList.toggle("hidden", !open);
 }
 async function downloadQuarantine() {
+  const generation = sessionGeneration;
   try {
     const response = await apiRequest(WORKER_API_URL + "/quarantine", {
       headers: getAuthHeaders(),
     });
-    const blob = new Blob([JSON.stringify(await response.json(), null, 2)], {
+    const records = await response.json();
+    if (generation !== sessionGeneration) return;
+    const blob = new Blob([JSON.stringify(records, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -1926,7 +2033,7 @@ async function downloadQuarantine() {
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (e) {
-    alert(e.message);
+    if (generation === sessionGeneration) alert(e.message);
   }
 }
 async function retryNotifications() {
@@ -1951,11 +2058,14 @@ function setTelegramButtonsState(enabled) {
     : "启用 TG 按钮续期";
 }
 async function openQuarantineModal() {
+  const generation = sessionGeneration;
   try {
     const response = await apiRequest(WORKER_API_URL + "/quarantine", {
       headers: getAuthHeaders(),
     });
-    quarantineItems = await response.json();
+    const records = await response.json();
+    if (generation !== sessionGeneration) return;
+    quarantineItems = records;
     const list = document.getElementById("quarantineList");
     list.innerHTML = quarantineItems.length
       ? quarantineItems
@@ -1977,7 +2087,7 @@ async function openQuarantineModal() {
       : '<p class="text-sm text-slate-500 dark:text-slate-400 text-center py-6">当前没有待修正记录</p>';
     showDialog("quarantineModal");
   } catch (e) {
-    alert(e.message);
+    if (generation === sessionGeneration) alert(e.message);
   }
 }
 
@@ -2072,6 +2182,9 @@ async function sendTelegramTest(mode = "test") {
 let editingRatesDraft = {};
 
 function openRatesModal() {
+  if (!ratesSnapshot) return alert("请先刷新面板，加载汇率设置。");
+  editingRatesSnapshot = { revision: ratesSnapshot.revision };
+  const customExchangeRates = ratesSnapshot.rates;
   const effective = resolveCnyRates(customExchangeRates);
   const used = new Set(["USD", "HKD", "GBP", "EUR", "JPY"]);
   for (const sim of esimData) {
@@ -2094,6 +2207,7 @@ function openRatesModal() {
 }
 
 function closeRatesModal() {
+  editingRatesSnapshot = null;
   hideDialog("ratesModal");
 }
 
@@ -2131,6 +2245,7 @@ function addRateRow() {
     .trim()
     .toUpperCase();
   const val = Number(document.getElementById("newRateValue").value);
+  if (isCnyCode(code)) return alert("人民币汇率固定为 1，不能自定义");
   if (!/^[A-Z0-9]{1,10}$/.test(code))
     return alert("请输入 1–10 位字母或数字的币种代码");
   if (!Number.isFinite(val) || val <= 0 || val > 100000)
@@ -2151,6 +2266,9 @@ function resetDefaultRates() {
 }
 
 async function saveRatesSettings() {
+  const target = editingRatesSnapshot;
+  if (!target || !ratesSnapshot) return;
+  const generation = sessionGeneration;
   collectRatesDraftInputs();
   const overrides = {};
   for (const [code, val] of Object.entries(editingRatesDraft)) {
@@ -2161,13 +2279,18 @@ async function saveRatesSettings() {
   try {
     const response = await mutate(WORKER_API_URL + "/settings", "PUT", {
       exchangeRates: overrides,
+      ratesRevision: target.revision,
     });
     const data = await response.json();
-    customExchangeRates = data.exchangeRates || overrides;
+    if (generation !== sessionGeneration) return;
+    ratesSnapshot = {
+      rates: data.exchangeRates || overrides,
+      revision: data.ratesRevision,
+    };
     renderCostSummary();
-    closeRatesModal();
+    if (editingRatesSnapshot === target) closeRatesModal();
   } catch (e) {
-    alert(e.message);
+    if (editingRatesSnapshot === target) alert(e.message);
   }
 }
 

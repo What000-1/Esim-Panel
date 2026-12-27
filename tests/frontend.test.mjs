@@ -688,7 +688,20 @@ test("renew modal handles overflow dates, edit preserves unknown brands and One 
     d.getElementById("renewPreviewExpiry").textContent,
     /无法计算新到期日/,
   );
+  const confirm = d.getElementById("confirmRenewBtn");
+  assert(confirm.disabled);
+  d.querySelector('input[name="renewMode"][value="fromToday"]').click();
+  assert(!confirm.disabled);
   w.closeRenewModal();
+  w.toggleBatchMode();
+  d.querySelector('[data-select-id="overflow"]').click();
+  d.querySelector('[data-select-id="unknown-brand"]').click();
+  w.batchRenew();
+  assert(confirm.disabled);
+  d.querySelector('input[name="renewMode"][value="fromToday"]').click();
+  assert(!confirm.disabled);
+  w.closeRenewModal();
+  w.toggleBatchMode();
 
   w.openEditModal("unknown-brand");
   assert.equal(d.getElementById("simBrand").value, "旧地区:已下线品牌");
@@ -784,7 +797,8 @@ test("filters, archived exclusion, cost summary, batch renew modal, undo renew, 
       requests.push({ url, method: options.method });
     return originalFetch(url, options);
   };
-  w.eval('dataRevision = "1"');
+  // This fixture injects the loaded cards and settings instead of fetching them.
+  w.eval('dataRevision = "1"; ratesSnapshot = { rates: {} };');
   const today = todayString();
   setCards([
     {
@@ -988,6 +1002,214 @@ async function browserWithCards(t, cards = [sample]) {
   await page.w.fetchEsimData();
   return { ...page, f };
 }
+
+// Hold just one reply after the server has processed the request.
+function holdResponse(w, match) {
+  const fetch = w.fetch;
+  const ready = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  w.fetch = async (url, opts) => {
+    if (!match(url, opts)) return fetch(url, opts);
+    w.fetch = fetch;
+    const response = await fetch(url, opts);
+    ready.resolve(response.status);
+    await resume.promise;
+    return response;
+  };
+  return { ready: ready.promise, resume: resume.resolve };
+}
+
+test("a successful write makes the old backup unavailable until a current reload succeeds", async (t) => {
+  const { w, d, f, alerts } = await browserWithCards(t, []);
+  w.eval(assets["/crypto-js.js"].body);
+  const fetch = w.fetch;
+  const stale = await f.request();
+  w.fetch = (url, opts) =>
+    url === "/api/esims" && !opts.method
+      ? Response.json({ message: "offline" }, { status: 503 })
+      : fetch(url, opts);
+  w.openModal();
+  d.getElementById("simName").value = "New card";
+  d.getElementById("simCycle").value = "30";
+  d.getElementById("simExpire").value = addCalendarCycle(todayString(), 30);
+  await w.submitForm({ preventDefault() {} });
+  assert.equal(f.store.cards().length, 1);
+  const files = [];
+  w.Blob = Blob;
+  w.HTMLAnchorElement.prototype.click = () => {};
+  w.URL.createObjectURL = (file) => {
+    files.push(file);
+    return "blob:https://panel.invalid/backup";
+  };
+  w.URL.revokeObjectURL = () => {};
+  d.getElementById("exportPassword").value = "test";
+  w.exportData();
+  assert.match(alerts.at(-1), /加载卡片列表/);
+  w.fetch = async () => stale;
+  await w.fetchEsimData();
+  w.exportData();
+  assert.equal(files.length, 0);
+  w.fetch = fetch;
+  await w.fetchEsimData();
+  w.exportData();
+  assert.equal(files.length, 1);
+  const { data } = JSON.parse(await files[0].text());
+  const text = w.CryptoJS.AES.decrypt(data, "test").toString(
+    w.CryptoJS.enc.Utf8,
+  );
+  assert.deepEqual(JSON.parse(text), f.store.cards());
+});
+
+test("logout clears quarantine details and ignores delayed display and download requests", async (t) => {
+  const raw = { ...sample, expireDate: "bad", number: "DEMO-NUMBER" };
+  const { w, d, alerts } = await browserWithCards(t, [raw]);
+  const list = d.getElementById("quarantineList");
+  await w.openQuarantineModal();
+  assert(list.textContent.includes(raw.number));
+  w.closeQuarantineModal();
+  let downloads = 0;
+  w.URL.createObjectURL = () => {
+    downloads++;
+    return "blob:test";
+  };
+  const match = (url) => url.endsWith("/quarantine");
+  const show = holdResponse(w, match);
+  const opening = w.openQuarantineModal();
+  assert.equal(await show.ready, 200);
+  const file = holdResponse(w, match);
+  const downloading = w.downloadQuarantine();
+  assert.equal(await file.ready, 200);
+  await w.logout();
+  show.resume();
+  file.resume();
+  await Promise.all([opening, downloading]);
+  assert.equal(list.textContent, "");
+  assert(d.getElementById("quarantineModal").classList.contains("hidden"));
+  assert.equal(downloads, 0);
+  assert.deepEqual(alerts, []);
+});
+
+test("a late 401 cannot log out the replacement session", async (t) => {
+  const { w, d, f } = await browserWithCards(t);
+  f.store.delete("auth:session:" + f.token);
+  const slow = holdResponse(w, (url) => url === "/api/esims");
+  const first = w.fetchEsimData();
+  assert.equal(await slow.ready, 401);
+  await w.fetchEsimData();
+  assert.equal(w.sessionStorage.getItem("esim_auth_token"), null);
+  const id = crypto.randomUUID();
+  f.store.put("auth:challenge:" + id, {
+    code: "123456",
+    ip: "local",
+    attempts: 0,
+    expires: Date.now() + 300000,
+  });
+  w.sessionStorage.setItem("esim_challenge_id", id);
+  d.getElementById("authCode").value = "123456";
+  await w.verifyCode();
+  const token = w.sessionStorage.getItem("esim_auth_token");
+  assert(token && token !== f.token);
+  slow.resume();
+  await first;
+  assert.equal(w.sessionStorage.getItem("esim_auth_token"), token);
+  assert(!d.getElementById("main-container").classList.contains("hidden"));
+});
+
+test("saving a card leaves a newer edit dialog open and its unchanged record editable", async (t) => {
+  const { w, d, f, alerts } = await browserWithCards(t, [
+    sample,
+    { ...sample, id: "two" },
+  ]);
+  const name = d.getElementById("simName");
+  const save = () => w.submitForm({ preventDefault() {} });
+  const slow = holdResponse(w, (_url, opts) => opts.method === "PUT");
+  w.openEditModal("one");
+  name.value = "First edit";
+  const pending = save();
+  assert.equal(await slow.ready, 200);
+  w.closeModal();
+  w.openEditModal("two");
+  name.value = "Second edit";
+  slow.resume();
+  await pending;
+  assert(!d.getElementById("addModal").classList.contains("hidden"));
+  assert.equal(name.value, "Second edit");
+  await save();
+  assert.deepEqual(
+    f.store.cards().map((c) => c.name),
+    ["First edit", "Second edit"],
+  );
+  assert.deepEqual(alerts, []);
+});
+
+test("removing the final matching tag immediately restores the unfiltered list", async (t) => {
+  const { w, d } = await browserWithCards(t, [
+    { ...sample, tags: ["A"] },
+    { ...sample, id: "two" },
+  ]);
+  w.setTagFilter("A");
+  await w.deleteEsim("one");
+  assert.equal(d.querySelector("[data-tag-filter]"), null);
+  assert(d.querySelector('#esim-container [data-id="two"]'));
+});
+
+test("multiline remarks and literal tag separators survive renames and subsequent tag edits", async (t) => {
+  const remark = "part 1\r\npart 2";
+  const tags = ["UK, pay monthly", "A，B", "x\\y"];
+  const { w, d, f } = await browserWithCards(t, [{ ...sample, remark, tags }]);
+  w.openEditModal("one");
+  d.getElementById("simName").value = "New name";
+  await w.submitForm({ preventDefault() {} });
+  const [stored] = f.store.cards();
+  assert.equal(stored.name, "New name");
+  assert.equal(stored.remark, remark);
+  assert.deepEqual(stored.tags, tags);
+  w.openEditModal("one");
+  d.getElementById("simRemark").value = "first\nsecond";
+  d.getElementById("simTags").value += "，new, last";
+  await w.submitForm({ preventDefault() {} });
+  assert.equal(f.store.cards()[0].remark, "first\nsecond");
+  assert.deepEqual(f.store.cards()[0].tags, [...tags, "new", "last"]);
+});
+
+test("the rates editor waits for settings, keeps existing rates and ignores a late status reply", async (t) => {
+  const { w, d, alerts } = await browser(t);
+  const f = await fixture([{ ...sample, renewCost: 1, renewCurrency: "USD" }]);
+  t.after(f.close);
+  f.store.put("settings:notifications", { exchangeRates: { TRY: 0.21 } });
+  w.fetch = (url, opts) =>
+    f.store.fetch(new Request(new URL(url, w.location.href), opts));
+  w.sessionStorage.setItem("esim_auth_token", f.token);
+  const isStatus = (url) => url.endsWith("/status");
+  const slow = holdResponse(w, isStatus);
+  const initial = w.fetchEsimData();
+  assert.equal(await slow.ready, 200);
+  const open = () => d.querySelector("[data-open-rates]");
+  assert(open().disabled);
+  open().click();
+  assert(d.getElementById("ratesModal").classList.contains("hidden"));
+  slow.resume();
+  await initial;
+  assert(!open().disabled);
+  open().click();
+  const usd = () => d.querySelector('[data-rate-code="USD"]');
+  usd().value = "7.25";
+  d.getElementById("newRateCode").value = "cny";
+  d.getElementById("newRateValue").value = "2";
+  w.addRateRow();
+  assert.match(alerts.at(-1), /人民币汇率固定/);
+  assert.equal(d.querySelector('[data-rate-code="CNY"]'), null);
+  const stale = holdResponse(w, isStatus);
+  const refresh = w.fetchEsimData();
+  assert.equal(await stale.ready, 200);
+  await w.saveRatesSettings();
+  stale.resume();
+  await refresh;
+  assert.deepEqual(f.store.exchangeRates(), { TRY: 0.21, USD: 7.25 });
+  open().click();
+  assert.equal(usd().value, "7.25");
+  assert.equal(d.querySelector('[data-rate-code="TRY"]').value, "0.21");
+});
 
 test("add/edit and manual renewal can search and save any currency in the ISO catalogue", async (t) => {
   const { w, d, f, alerts } = await browserWithCards(t, []);

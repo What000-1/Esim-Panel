@@ -1,5 +1,6 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { iconStyles } from "./icons.mjs";
 const require = createRequire(import.meta.url);
 const postcss = require("postcss");
 const tailwindcss = require("tailwindcss");
@@ -11,6 +12,11 @@ const frontend = await readFile(
   new URL("../web/app.js", import.meta.url),
   "utf8",
 );
+const scenery = await readFile(
+  new URL("../web/scenery.svg", import.meta.url),
+  "utf8",
+);
+html = html.replace("<!-- glass backdrop -->", () => scenery);
 const flags = await readFile(
   new URL("../web/flags.js", import.meta.url),
   "utf8",
@@ -108,7 +114,10 @@ const assets = {
       "\n" +
       handlers.join("\n"),
   },
-  "/styles.css": { type: "text/css; charset=utf-8", body: css },
+  "/styles.css": {
+    type: "text/css; charset=utf-8",
+    body: css + "\n" + iconStyles(),
+  },
   "/crypto-js.js": {
     type: "application/javascript; charset=utf-8",
     body: crypto,

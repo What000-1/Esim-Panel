@@ -477,6 +477,162 @@ test("served HTML has no inline executable handlers and uses local scripts", () 
   assert(!/<script[^>]+src="https?:/.test(assets["/"].body));
 });
 
+test("the glass interface bundles its backdrop and every app icon locally", () => {
+  const page = assets["/"].body;
+  const css = assets["/styles.css"].body;
+  assert.match(page, /<svg class="scenery" aria-hidden="true"/);
+  assert(!page.includes("cdnjs.cloudflare.com"));
+  assert.match(css, /data:image\/svg\+xml/);
+  const icons = new Set(
+    (page + assets["/app.js"].body).match(/\bfa-[a-z][a-z0-9-]*/g),
+  );
+  for (const name of ["fa-solid", "fa-regular", "fa-brands", "fa-spin"])
+    icons.delete(name);
+  for (const icon of icons)
+    assert.match(css, new RegExp("\\." + icon + "[,{]"), icon);
+});
+
+test("one-time-code input handles corrections, formatted paste and a cleared session", async (t) => {
+  const { w, d, alerts } = await browser(t);
+  const code = d.getElementById("authCode");
+  const hint = d.getElementById("authHint");
+  const displayed = () =>
+    [...d.querySelectorAll(".code-digits span")]
+      .map((cell) => cell.textContent)
+      .join("");
+  assert.equal(code.autocomplete, "one-time-code");
+  await w.verifyCode();
+  assert.match(hint.textContent, /请先获取/);
+  assert.equal(d.activeElement.id, "sendCodeBtn");
+  const normalFetch = w.fetch;
+  w.fetch = async (url) =>
+    url.endsWith("/send")
+      ? Response.json({ success: true, challengeId: "test" })
+      : Response.json({ message: "<b>验证码错误</b>" }, { status: 400 });
+  await w.sendAuthCode();
+  assert.equal(d.activeElement, code);
+  code.value = "0ab123";
+  code.dispatchEvent(new w.Event("input"));
+  assert.equal(displayed(), "0123");
+  assert.equal(
+    d.querySelector(".code-digits .current"),
+    d.querySelectorAll(".code-digits span")[4],
+  );
+  const paste = new w.Event("paste", { cancelable: true });
+  Object.defineProperty(paste, "clipboardData", {
+    value: { getData: () => " 012-345 " },
+  });
+  code.dispatchEvent(paste);
+  assert(paste.defaultPrevented);
+  assert.equal(code.value, "012345");
+  assert.equal(displayed(), code.value);
+  await w.verifyCode();
+  assert.equal(code.getAttribute("aria-invalid"), "true");
+  assert.match(hint.textContent, /<b>验证码错误<\/b>/);
+  assert.equal(hint.querySelector("b"), null);
+  assert.equal(code.selectionStart, 0);
+  assert.equal(code.selectionEnd, 6);
+  w.fetch = normalFetch;
+  await w.verifyCode();
+  assert.equal(displayed(), "");
+  assert.equal(code.value, "");
+  await w.logout(false);
+  assert.equal(code.getAttribute("aria-invalid"), "false");
+  assert.equal(d.getElementById("sendCodeBtn").disabled, false);
+  assert.equal(alerts.length, 0);
+});
+
+test("filter drawer, rings and empty search action stay in sync", async (t) => {
+  const { w, d, setCards } = await browser(t);
+  setCards([
+    { ...sample, id: "free", noRenewal: true, tags: ["工作"] },
+    { ...sample, id: "soon", expireDate: todayString() },
+    { ...sample, id: "old", archived: true },
+  ]);
+  const drawer = d.getElementById("filterToggle");
+  const safe = d.querySelector('#stats-container [data-status-filter="safe"]');
+  assert.equal(safe.querySelector(".stat-arc").style.strokeDashoffset, "50");
+  safe.click();
+  assert.equal(safe.getAttribute("aria-pressed"), "true");
+  assert.equal(d.getElementById("filterCount").textContent, "1");
+  drawer.click();
+  assert.equal(drawer.getAttribute("aria-expanded"), "true");
+  const tag = d.querySelector("[data-tag-filter]");
+  tag.focus();
+  tag.click();
+  assert.equal(d.activeElement.dataset.tagFilter, "工作");
+  assert.equal(d.activeElement.getAttribute("aria-pressed"), "true");
+  assert.equal(d.getElementById("filterCount").textContent, "2");
+  const search = d.getElementById("searchInput");
+  search.value = "no matches";
+  w.filterAndRender();
+  d.querySelector('[data-action="reset"]').click();
+  assert.equal(d.activeElement, search);
+  assert.equal(search.value, "");
+  assert.equal(safe.getAttribute("aria-pressed"), "false");
+  assert.equal(d.getElementById("filterCount").textContent, "");
+  assert.equal(d.querySelectorAll(".sim-card").length, 2);
+  setCards([]);
+  assert.equal(safe.querySelector(".stat-arc").style.strokeDashoffset, "100");
+  d.querySelector('[data-action="add"]').click();
+  assert(!d.getElementById("addModal").classList.contains("hidden"));
+  w.closeModal();
+  await w.logout(false);
+  assert.equal(drawer.getAttribute("aria-expanded"), "false");
+});
+
+test("motion limits and reduced motion preserve sorting and theme changes", async (t) => {
+  const { w, d, setCards } = await browser(t);
+  let animations = 0;
+  let reduce = false;
+  w.matchMedia = (query) => ({
+    matches: reduce && query.includes("prefers-reduced-motion"),
+  });
+  w.Element.prototype.animate = () => {
+    animations++;
+  };
+  setCards(
+    Array.from({ length: 50 }, (_, i) => ({
+      ...sample,
+      id: String(i),
+      name: "SIM " + i,
+    })),
+  );
+  assert.equal(animations, 12);
+  reduce = true;
+  w.document.startViewTransition = () => {
+    throw new Error("unexpected transition");
+  };
+  d.getElementById("themeToggleBtn").click();
+  assert(d.documentElement.classList.contains("dark"));
+  const sort = d.getElementById("sort-name");
+  sort.click();
+  sort.click();
+  assert.equal(sort.getAttribute("aria-pressed"), "true");
+  assert.equal(d.querySelectorAll('.sort-btn[aria-pressed="true"]').length, 1);
+  assert.equal(animations, 12);
+  assert.equal(d.querySelectorAll(".sim-card").length, 50);
+});
+
+test("closing a backup dialog restores focus to the visible menu trigger", async (t) => {
+  const { w, d } = await browser(t);
+  w.sessionStorage.setItem("esim_auth_token", "local");
+  await w.fetchEsimData();
+  const button = d.getElementById("backupMenuBtn");
+  button.click();
+  const exportItem = d.querySelector("#backupMenu button");
+  exportItem.focus();
+  exportItem.click();
+  const dialog = d.getElementById("exportModal");
+  assert.equal(dialog.inert, false);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  w.closeExportModal();
+  assert.equal(dialog.inert, true);
+  assert.equal(d.activeElement, button);
+  w.openExportModal();
+  assert.equal(dialog.inert, false);
+});
+
 test("500-card filtering reuses DOM, preserves selection and releases deleted cards", async (t) => {
   const { w, d, setCards } = await browser(t);
   const cards = Array.from({ length: 500 }, (_, i) => ({

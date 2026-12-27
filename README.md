@@ -205,7 +205,7 @@ npm run check
 
 | 路径                                         | 职责                                       |
 | -------------------------------------------- | ------------------------------------------ |
-| `web/index.html`、`web/styles.css`           | 页面与样式                                 |
+| `web/index.html`、`web/styles.css`、`web/scenery.svg` | 页面、样式与玻璃背景               |
 | `web/app.js`、`web/flags.js`                 | 页面交互、备份与国旗显示                   |
 | `shared/phone-cards.js`                      | BankNav 电话卡品牌与保号规则静态目录       |
 | `shared/currencies.js`                       | ISO 4217 币种代码静态目录                   |
@@ -213,10 +213,10 @@ npm run check
 | `worker/entry.js`                            | HTTP 入口、静态资源、同源规则与 Cron 入口  |
 | `worker/store.js`                            | Durable Object、迁移、认证、事务与通知状态 |
 | `worker/validation.js`、`worker/telegram.js` | 输入校验、消息投递与续期按钮               |
-| `scripts/build.mjs`                          | 生成本地 CSS 与静态资源模块                |
+| `scripts/build.mjs`、`scripts/icons.mjs`      | 生成本地图标、CSS 与静态资源模块            |
 | `tests/`                                     | 回归及 Workers 运行时测试                  |
 
-HTML 中的静态事件声明在构建时转换为外部脚本监听器，部署页面不包含行内脚本；卡片事件使用委托监听器，用户字段按文本渲染。CSS 和备份库随 Worker 提供，图标字体和国旗图片仍从第三方 CDN 加载。
+HTML 中的静态事件声明在构建时转换为外部脚本监听器，部署页面不包含行内脚本。卡片事件使用委托监听器，用户字段按文本渲染。CSS、矢量图标、背景和备份库随 Worker 提供，国旗图片从第三方 CDN 加载。页面会响应系统的减少动态效果和降低透明度设置。
 
 ## 许可
 

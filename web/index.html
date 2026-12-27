@@ -2,314 +2,251 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>eSIM 资产与保号看板</title>
-
-    <link
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
-      rel="stylesheet"
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <title>eSIM 资产与保号看板</title>
     <link rel="stylesheet" href="/styles.css" />
-
     <script defer src="/crypto-js.js"></script>
     <script defer src="/app.js"></script>
   </head>
-  <body
-    class="text-slate-800 dark:text-slate-100 font-sans p-3 sm:p-5 md:p-8 relative selection:bg-blue-500/20 selection:text-blue-700 dark:selection:text-blue-300"
-  >
-    <!-- 登录界面 (默认显示，未授权时拦截) -->
-    <div
-      id="login-container"
-      class="max-w-md mx-auto glass-panel rounded-3xl p-7 sm:p-10 mt-12 sm:mt-24 text-center transition-all relative overflow-hidden"
-    >
-      <div
-        class="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-blue-600 via-indigo-500 to-sky-400"
-      ></div>
-      <button
-        type="button"
-        onclick="toggleTheme()"
-        aria-label="切换深浅色主题"
-        title="切换深浅色主题"
-        class="theme-toggle-btn absolute top-4 right-4 w-9 h-9 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center transition-colors border border-slate-200/70 dark:border-slate-700"
-      >
-        <i class="fa-solid fa-moon text-sm"></i>
-      </button>
-
-      <div
-        class="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center mx-auto mb-5 shadow-lg shadow-blue-600/25 ring-4 ring-blue-500/10"
-      >
-        <i class="fa-solid fa-shield text-2xl"></i>
-      </div>
-      <h2
-        class="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mb-2"
-      >
-        安全验证
-      </h2>
-      <p
-        class="text-slate-500 dark:text-slate-400 mb-7 text-sm leading-relaxed"
-      >
-        通过 Telegram 一次性动态验证码登录，守护您的海外号卡资产。
-      </p>
-
-      <div class="mb-5 relative">
-        <input
-          type="text"
-          id="authCode"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]{6}"
-          aria-label="登录验证码"
-          placeholder="输入 6 位数验证码"
-          maxlength="6"
-          class="input-field w-full px-4 py-4 rounded-2xl text-center text-2xl tracking-[0.45em] font-mono tabular-nums text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 placeholder:tracking-normal placeholder:text-sm placeholder:font-sans"
-        />
-      </div>
-
-      <div class="flex flex-col gap-3 mt-6">
-        <button
-          id="loginBtn"
-          onclick="verifyCode()"
-          class="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-semibold py-3.5 px-4 rounded-xl shadow-md shadow-blue-600/20 transition-all flex items-center justify-center gap-2 text-sm"
+  <body class="font-sans">
+    <!-- glass backdrop -->
+    <svg aria-hidden="true" class="absolute w-0 h-0" focusable="false">
+      <symbol id="sim-mark" viewBox="0 0 64 64">
+        <g
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
         >
-          <i class="fa-solid fa-arrow-right-to-bracket"></i> 登录面板
-        </button>
-        <button
-          id="sendCodeBtn"
-          onclick="sendAuthCode()"
-          class="w-full bg-slate-50/90 dark:bg-slate-800/80 hover:bg-blue-50/80 dark:hover:bg-slate-700/80 text-blue-600 dark:text-sky-400 font-semibold py-3.5 px-4 rounded-xl border border-slate-200/90 dark:border-slate-700 transition-colors flex items-center justify-center gap-2 text-sm"
-        >
-          <i class="fa-brands fa-telegram text-lg"></i> 向 TG 机器人获取验证码
-        </button>
-      </div>
-    </div>
+          <path
+            d="M32 9H22a6 6 0 0 0-4 2L9 20a6 6 0 0 0-2 4v25a6 6 0 0 0 6 6h27a6 6 0 0 0 6-6V31"
+          />
+          <rect x="16" y="26" width="21" height="19" rx="4" stroke-width="3" />
+          <path d="M23 26v19m7-19v19m-14-9h7m7 0h7" stroke-width="2.3" />
+          <path d="M40 7a18 18 0 0 1 18 18m-18-9a9 9 0 0 1 9 9" />
+        </g>
+      </symbol>
+    </svg>
 
-    <!-- 主界面容器 (默认隐藏，登录成功后显示) -->
-    <div
-      id="main-container"
-      class="max-w-6xl mx-auto glass-panel rounded-3xl p-4 sm:p-6 md:p-8 mt-2 md:mt-4 hidden"
-    >
-      <!-- 顶部品牌与主操作栏 -->
-      <div
-        class="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-5 pb-5 border-b border-slate-200/70 dark:border-slate-700/70 gap-4"
-      >
-        <div class="flex items-start sm:items-center gap-3.5">
-          <div
-            class="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-sky-500 text-white flex items-center justify-center shadow-lg shadow-blue-600/20 flex-shrink-0 ring-4 ring-blue-500/10"
-          >
-            <i class="fa-solid fa-sim-card text-xl"></i>
+    <main id="login-container">
+      <section class="login-panel glass-panel" aria-labelledby="loginTitle">
+        <button
+          onclick="toggleTheme(this)"
+          class="theme-toggle-btn lens icon-button"
+          aria-label="切换主题"
+        >
+          <i class="fa-solid fa-moon"></i>
+        </button>
+        <div class="app-icon" aria-hidden="true">
+          <svg><use href="#sim-mark" /></svg>
+        </div>
+        <h1 id="loginTitle">eSIM 保号看板</h1>
+        <p class="login-subtitle">使用 Telegram 验证码安全登录</p>
+        <div class="code-heading">
+          <label for="authCode">登录验证码</label>
+          <button type="button" id="sendCodeBtn" onclick="sendAuthCode()">
+            <i class="fa-brands fa-telegram"></i> 获取验证码
+          </button>
+        </div>
+        <div class="code-field">
+          <div class="code-digits" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span
+            ><span></span>
+          </div>
+          <input
+            type="text"
+            id="authCode"
+            inputmode="numeric"
+            enterkeyhint="go"
+            autocomplete="one-time-code"
+            pattern="[0-9]{6}"
+            maxlength="6"
+            aria-label="六位数字登录验证码"
+            aria-describedby="authHint"
+          />
+        </div>
+        <button id="loginBtn" onclick="verifyCode()" class="primary-button">
+          登录面板 <i class="fa-solid fa-arrow-right"></i>
+        </button>
+        <p id="authHint" role="status">
+          <i class="fa-solid fa-lock"></i><span>验证码在 5 分钟内有效</span>
+        </p>
+      </section>
+    </main>
+
+    <main id="main-container" class="hidden">
+      <header class="dashboard-header">
+        <div class="brand">
+          <div class="app-icon" aria-hidden="true">
+            <svg><use href="#sim-mark" /></svg>
           </div>
           <div>
-            <div class="flex flex-wrap items-center gap-2.5">
-              <h1
-                class="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight"
-              >
-                eSIM 保号看板
-              </h1>
-              <span
-                class="inline-flex items-center gap-1.5 text-xs bg-slate-100/90 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full font-medium border border-slate-200/80 dark:border-slate-700"
-              >
-                <i
-                  class="fa-regular fa-calendar text-blue-600 dark:text-sky-400 text-[11px]"
-                ></i>
-                <span>今日：</span>
-                <span
-                  id="current-date"
-                  class="text-slate-800 dark:text-slate-100 font-semibold tabular-nums"
-                  >...</span
-                >
-              </span>
-            </div>
-            <p
-              class="text-slate-500 dark:text-slate-400 text-xs sm:text-sm mt-1"
-            >
-              自动追踪卡片保号周期、续期支出与 Telegram 到期推送提醒
-            </p>
+            <h1>eSIM 保号看板</h1>
+            <p id="current-date"></p>
           </div>
         </div>
-
-        <div
-          class="flex gap-2 items-center flex-wrap w-full lg:w-auto justify-start lg:justify-end"
-        >
-          <button
-            onclick="openModal()"
-            class="h-10 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-4 rounded-xl font-semibold text-sm shadow-md shadow-blue-600/20 transition-all flex items-center gap-2"
-          >
-            <i class="fa-solid fa-plus text-xs"></i> 添加号码
+        <div class="management-actions">
+          <button onclick="openModal()" class="primary-button">
+            <i class="fa-solid fa-plus"></i> 添加号码
           </button>
           <button
             onclick="toggleBatchMode()"
             id="batchModeBtn"
-            aria-label="批量管理"
-            class="h-10 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 rounded-xl font-semibold text-sm transition-colors flex items-center gap-2 border border-slate-200/90 dark:border-slate-700 shadow-sm"
+            class="lens"
+            aria-pressed="false"
           >
-            <i class="fa-solid fa-list-check text-xs"></i>
-            <span class="hidden sm:inline">批量管理</span>
+            <i class="fa-solid fa-list-check"></i> 批量管理
           </button>
-          <div id="backupControls" class="relative inline-block">
+          <div id="backupControls" class="relative">
             <button
               id="backupMenuBtn"
               onclick="toggleBackupMenu()"
               aria-expanded="false"
               aria-controls="backupMenu"
               aria-label="备份与恢复"
-              class="h-10 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 rounded-xl font-semibold text-sm transition-colors flex items-center gap-2 border border-slate-200/90 dark:border-slate-700 shadow-sm"
+              class="lens"
             >
-              <i
-                class="fa-solid fa-cloud text-indigo-500 dark:text-indigo-400 text-xs"
-              ></i>
-              <span class="hidden sm:inline">备份与恢复</span>
-              <i
-                class="fa-solid fa-chevron-down text-[10px] text-slate-400"
-              ></i>
+              <i class="fa-solid fa-cloud"></i> 备份<span
+                class="hidden sm:inline"
+                >与恢复</span
+              >
+              <i class="fa-solid fa-chevron-down"></i>
             </button>
-            <div
-              id="backupMenu"
-              class="hidden absolute right-0 mt-2 w-44 bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-slate-200/90 dark:border-slate-700 p-1.5 transition-all z-50"
-            >
-              <button
-                onclick="openExportModal()"
-                class="w-full text-left px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-slate-700/80 hover:text-indigo-600 dark:hover:text-indigo-300 rounded-xl flex items-center gap-2.5 transition-colors"
-              >
-                <span
-                  class="w-6 h-6 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-xs"
-                >
-                  <i class="fa-solid fa-file-export"></i>
-                </span>
-                导出备份
+            <div id="backupMenu" class="hidden glass-panel">
+              <button onclick="openExportModal()">
+                <i class="fa-solid fa-file-export"></i> 导出加密备份
               </button>
-              <button
-                onclick="openImportModal()"
-                class="w-full text-left px-3 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-slate-700/80 hover:text-indigo-600 dark:hover:text-indigo-300 rounded-xl flex items-center gap-2.5 transition-colors mt-0.5"
-              >
-                <span
-                  class="w-6 h-6 rounded-lg bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center text-xs"
-                >
-                  <i class="fa-solid fa-file-import"></i>
-                </span>
-                导入备份
+              <button onclick="openImportModal()">
+                <i class="fa-solid fa-file-import"></i> 导入备份
               </button>
             </div>
           </div>
+        </div>
+        <div class="session-actions">
           <button
-            type="button"
             id="themeToggleBtn"
-            onclick="toggleTheme()"
-            aria-label="切换深浅色主题"
-            title="切换深浅色主题"
-            class="theme-toggle-btn h-10 w-10 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl flex items-center justify-center transition-colors border border-slate-200/90 dark:border-slate-700 shadow-sm"
+            onclick="toggleTheme(this)"
+            class="theme-toggle-btn lens icon-button"
+            aria-label="切换主题"
           >
-            <i class="fa-solid fa-moon text-sm"></i>
+            <i class="fa-solid fa-moon"></i>
           </button>
           <button
             onclick="logout()"
-            class="h-10 w-10 bg-white/80 dark:bg-slate-800/80 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-xl transition-colors flex items-center justify-center border border-slate-200/90 dark:border-slate-700 hover:border-rose-200 dark:hover:border-rose-800 shadow-sm"
+            class="lens icon-button logout"
             title="退出登录"
             aria-label="退出登录"
           >
-            <i class="fa-solid fa-right-from-bracket text-sm"></i>
+            <i class="fa-solid fa-right-from-bracket"></i>
           </button>
         </div>
-      </div>
+      </header>
 
-      <!-- 系统与 Telegram 快捷工具条 -->
+      <div class="service-messages">
+        <span
+          id="service-status"
+          role="status"
+          aria-live="polite"
+          class="empty:hidden"
+        ></span>
+        <button
+          id="quarantineBtn"
+          onclick="openQuarantineModal()"
+          class="hidden lens"
+        >
+          <i class="fa-solid fa-wrench"></i> 处理需修正记录
+        </button>
+        <button
+          id="retryNotificationsBtn"
+          onclick="retryNotifications()"
+          class="hidden lens"
+        >
+          <i class="fa-solid fa-paper-plane"></i> 重试失败提醒
+        </button>
+      </div>
+      <section id="stats-container" aria-label="活跃号码概览"></section>
       <div
-        class="toolbar-surface rounded-2xl px-3.5 py-2.5 mb-5 flex flex-wrap items-center justify-between gap-2 text-xs"
-      >
-        <div class="flex flex-wrap items-center gap-2">
+        id="cost-summary"
+        class="hidden glass-panel text-xs flex flex-wrap items-center gap-x-4 gap-y-2"
+      ></div>
+
+      <div class="section-header">
+        <h2>我的号码</h2>
+        <div class="toolbar-actions">
           <button
+            id="refreshBtn"
             onclick="fetchEsimData()"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold px-3 py-1.5 border border-slate-200/80 dark:border-slate-700 transition-colors shadow-sm"
+            class="lens"
+            aria-label="刷新"
+            title="刷新"
           >
-            <i class="fa-solid fa-rotate text-slate-400"></i> 刷新
+            <i class="fa-solid fa-rotate"></i
+            ><span class="hidden sm:inline">刷新</span>
           </button>
           <button
             id="notifySettingsBtn"
             onclick="openNotifyModal()"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold px-3 py-1.5 border border-slate-200/80 dark:border-slate-700 transition-colors shadow-sm"
-            title="配置提醒频率与测试 Telegram 推送"
+            class="lens"
+            aria-label="提醒设置"
+            title="提醒设置"
           >
-            <i class="fa-solid fa-bell text-blue-500 dark:text-blue-400"></i>
-            通知与测试
+            <i class="fa-solid fa-bell"></i
+            ><span class="hidden sm:inline">提醒设置</span>
           </button>
           <button
             id="telegramButtonsBtn"
             onclick="toggleTelegramButtons()"
-            class="hidden inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold px-3 py-1.5 border border-slate-200/80 dark:border-slate-700 transition-colors shadow-sm"
-            title="在 Telegram 提醒消息下显示续期按钮"
+            class="hidden lens"
           >
-            <i class="fa-brands fa-telegram text-sky-500 text-sm"></i>
+            <i class="fa-brands fa-telegram"></i>
+            <span id="telegramButtonsLabel">启用 TG 按钮续期</span>
             <span
               id="telegramButtonsDot"
               class="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600"
             ></span>
-            <span id="telegramButtonsLabel">启用 TG 按钮续期</span>
-          </button>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <p
-            id="service-status"
-            role="status"
-            aria-live="polite"
-            class="empty:hidden text-amber-700 dark:text-amber-300 bg-amber-50/90 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60 px-2.5 py-1 rounded-lg font-medium"
-          ></p>
-          <button
-            id="quarantineBtn"
-            onclick="openQuarantineModal()"
-            class="hidden inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/80 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 font-semibold px-3 py-1.5 border border-amber-300/70 dark:border-amber-700 transition-colors"
-          >
-            <i class="fa-solid fa-wrench"></i> 处理需修正记录
-          </button>
-          <button
-            id="retryNotificationsBtn"
-            onclick="retryNotifications()"
-            class="hidden inline-flex items-center gap-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/80 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-200 font-semibold px-3 py-1.5 border border-rose-300/70 dark:border-rose-700 transition-colors"
-          >
-            <i class="fa-solid fa-paper-plane"></i> 重试失败提醒
           </button>
         </div>
       </div>
 
-      <!-- 状态统计 KPI -->
-      <div
-        class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5"
-        id="stats-container"
-      >
-        <!-- JS 动态注入 -->
-      </div>
-
-      <!-- 成本概览条 -->
-      <div
-        id="cost-summary"
-        class="hidden mb-5 rounded-2xl toolbar-surface px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2"
-      ></div>
-
-      <!-- 统一搜索、排序与状态/标签筛选面板 -->
-      <div class="toolbar-surface rounded-2xl p-3.5 mb-6 space-y-3">
-        <div
-          class="flex flex-col md:flex-row gap-3 items-stretch md:items-center"
-        >
-          <!-- 搜索框 -->
-          <div class="relative flex-1">
-            <i
-              class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-sm pointer-events-none"
-            ></i>
-            <input
-              type="text"
-              id="searchInput"
-              aria-label="搜索名称、号码、账号或标签"
-              placeholder="搜索名称、号码、品牌、账号、标签或备注..."
-              oninput="debouncedFilter()"
-              class="input-field w-full pl-10 pr-4 py-2.5 rounded-xl text-sm font-medium text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500"
-            />
+      <div class="glass-panel filter-panel">
+        <div class="search-controls">
+          <div class="search-row">
+            <div class="relative flex-1 min-w-0">
+              <i
+                class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              ></i>
+              <input
+                type="search"
+                id="searchInput"
+                aria-label="搜索名称、号码、品牌、账号、标签或备注"
+                placeholder="搜索号码或标签"
+                oninput="debouncedFilter()"
+                class="input-field w-full pl-10 pr-4 text-sm font-medium"
+              />
+            </div>
+            <button
+              type="button"
+              id="filterToggle"
+              aria-controls="filter-bar"
+              aria-expanded="false"
+              onclick="toggleFilters()"
+            >
+              <i class="fa-solid fa-sliders"></i>筛选<span
+                id="filterCount"
+                class="empty:hidden"
+              ></span>
+            </button>
           </div>
           <!-- 分段排序按钮组 -->
-          <div
-            class="inline-flex p-1 rounded-xl bg-slate-200/60 dark:bg-slate-900/70 gap-1 flex-shrink-0 flex-wrap"
-          >
+          <div class="sort-control" role="group" aria-label="排序方式">
             <button
               onclick="setSort('remainDays')"
               id="sort-remainDays"
+              aria-pressed="true"
               class="sort-btn active text-xs px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5"
             >
               <i class="fa-solid fa-hourglass-half text-[11px]"></i> 剩余天数
@@ -318,6 +255,7 @@
             <button
               onclick="setSort('name')"
               id="sort-name"
+              aria-pressed="false"
               class="sort-btn text-xs px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5"
             >
               <i class="fa-solid fa-arrow-down-a-z text-[11px]"></i> 名称
@@ -326,6 +264,7 @@
             <button
               onclick="setSort('addTime')"
               id="sort-addTime"
+              aria-pressed="false"
               class="sort-btn text-xs px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5"
             >
               <i class="fa-solid fa-clock-rotate-left text-[11px]"></i> 添加时间
@@ -335,21 +274,28 @@
         </div>
 
         <!-- 状态与标签筛选胶囊 -->
-        <div
-          id="filter-bar"
-          class="flex flex-wrap items-center gap-2 pt-1 text-xs"
-        >
-          <div
-            id="status-filter-container"
-            class="flex flex-wrap gap-1.5"
-          ></div>
-          <div id="tag-filter-container" class="flex flex-wrap gap-1.5"></div>
+        <div class="filter-drawer">
+          <div class="filter-clip">
+            <div
+              id="filter-bar"
+              class="flex flex-wrap items-center gap-2 text-xs"
+            >
+              <div
+                id="status-filter-container"
+                class="flex flex-wrap gap-1.5"
+              ></div>
+              <div
+                id="tag-filter-container"
+                class="flex flex-wrap gap-1.5"
+              ></div>
+            </div>
+          </div>
         </div>
       </div>
 
       <!-- 卡片列表容器 -->
       <div
-        class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+        class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
         id="esim-container"
       >
         <div
@@ -360,7 +306,7 @@
           正在同步卡片资产...
         </div>
       </div>
-    </div>
+    </main>
 
     <!-- 批量操作悬浮底栏 -->
     <div id="batchBar" class="batch-bar" hidden>
@@ -424,26 +370,28 @@
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
       <div
-        class="glass-card modal-surface w-full max-w-sm rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0"
+        class="glass-card modal-surface w-full max-w-sm relative"
         id="exportModalContent"
       >
-        <button
-          aria-label="关闭对话框"
-          onclick="closeExportModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2.5"
-        >
-          <span
-            class="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-sm"
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭对话框"
+            onclick="closeExportModal()"
+            class="dialog-close"
           >
-            <i class="fa-solid fa-shield"></i>
-          </span>
-          加密导出备份
-        </h3>
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+          >
+            <span
+              class="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-sm"
+            >
+              <i class="fa-solid fa-shield"></i>
+            </span>
+            加密导出备份
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-5 leading-relaxed"
         >
@@ -478,26 +426,28 @@
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
       <div
-        class="glass-card modal-surface w-full max-w-md rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0"
+        class="glass-card modal-surface w-full max-w-md relative"
         id="importModalContent"
       >
-        <button
-          aria-label="关闭对话框"
-          onclick="closeImportModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2.5"
-        >
-          <span
-            class="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center text-sm"
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭对话框"
+            onclick="closeImportModal()"
+            class="dialog-close"
           >
-            <i class="fa-solid fa-file-import"></i>
-          </span>
-          导入加密备份
-        </h3>
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+          >
+            <span
+              class="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 flex items-center justify-center text-sm"
+            >
+              <i class="fa-solid fa-file-import"></i>
+            </span>
+            导入加密备份
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed"
         >
@@ -572,22 +522,24 @@
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-3 sm:p-4"
     >
       <div
-        class="glass-card modal-surface w-full max-w-lg rounded-3xl p-5 sm:p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[92vh] overflow-y-auto"
+        class="glass-card modal-surface w-full max-w-lg relative"
         id="modalContent"
       >
-        <button
-          aria-label="关闭对话框"
-          onclick="closeModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-xl font-bold text-slate-900 dark:text-white mb-5 flex items-center gap-2.5 pr-8"
-          id="modalTitle"
-        >
-          <i class="fa-solid fa-circle-plus text-blue-600"></i> 新增 eSIM
-        </h3>
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭对话框"
+            onclick="closeModal()"
+            class="dialog-close"
+          >
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+            id="modalTitle"
+          >
+            <i class="fa-solid fa-circle-plus text-blue-600"></i> 新增 eSIM
+          </h3>
+        </header>
 
         <form id="addForm" onsubmit="submitForm(event)" class="space-y-4">
           <!-- 品牌快速预填区 -->
@@ -920,18 +872,15 @@
                   </p>
                 </div>
               </div>
-              <label
-                class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3"
-              >
+              <label class="glass-switch">
                 <input
                   type="checkbox"
+                  role="switch"
                   id="simAutoRenew"
                   aria-label="到期后自动延期"
-                  class="sr-only peer"
+                  class="sr-only"
                 />
-                <div
-                  class="w-10 h-5.5 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-blue-400 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600 h-5 w-9"
-                ></div>
+                <span aria-hidden="true"></span>
               </label>
             </div>
 
@@ -951,18 +900,15 @@
                   </p>
                 </div>
               </div>
-              <label
-                class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3"
-              >
+              <label class="glass-switch">
                 <input
                   type="checkbox"
+                  role="switch"
                   id="simMuteReminders"
                   aria-label="暂停此卡到期提醒"
-                  class="sr-only peer"
+                  class="sr-only"
                 />
-                <div
-                  class="bg-slate-300 dark:bg-slate-700 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-amber-400 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500 h-5 w-9"
-                ></div>
+                <span aria-hidden="true"></span>
               </label>
             </div>
 
@@ -982,18 +928,15 @@
                   </p>
                 </div>
               </div>
-              <label
-                class="relative inline-flex items-center cursor-pointer flex-shrink-0 ml-3"
-              >
+              <label class="glass-switch">
                 <input
                   type="checkbox"
+                  role="switch"
                   id="simArchived"
                   aria-label="归档停用"
-                  class="sr-only peer"
+                  class="sr-only"
                 />
-                <div
-                  class="bg-slate-300 dark:bg-slate-700 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-slate-400 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-slate-600 h-5 w-9"
-                ></div>
+                <span aria-hidden="true"></span>
               </label>
             </div>
           </div>
@@ -1018,26 +961,28 @@
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
       <div
-        class="glass-card modal-surface w-full max-w-sm rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[90vh] overflow-y-auto"
+        class="glass-card modal-surface w-full max-w-sm relative"
         id="renewModalContent"
       >
-        <button
-          aria-label="关闭对话框"
-          onclick="closeRenewModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-1 flex items-center gap-2.5"
-        >
-          <span
-            class="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm"
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭对话框"
+            onclick="closeRenewModal()"
+            class="dialog-close"
           >
-            <i class="fa-solid fa-rotate-right"></i>
-          </span>
-          选择续期方式
-        </h3>
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+          >
+            <span
+              class="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm"
+            >
+              <i class="fa-solid fa-rotate-right"></i>
+            </span>
+            选择续期方式
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-4 font-medium"
           id="renewSimInfo"
@@ -1193,23 +1138,23 @@
       aria-label="eSIM 续期记录"
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
-      <div
-        class="glass-card modal-surface w-full max-w-lg rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[90vh] overflow-y-auto"
-      >
-        <button
-          aria-label="关闭续期记录"
-          onclick="closeRenewalHistoryModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-1 flex items-center gap-2 pr-8"
-          id="renewalHistoryTitle"
-        >
-          <i class="fa-solid fa-clock-rotate-left text-violet-600"></i>
-          续期记录
-        </h3>
+      <div class="glass-card modal-surface w-full max-w-lg relative">
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭续期记录"
+            onclick="closeRenewalHistoryModal()"
+            class="dialog-close"
+          >
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
+            id="renewalHistoryTitle"
+          >
+            <i class="fa-solid fa-clock-rotate-left text-violet-600"></i>
+            续期记录
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-5"
           id="renewalHistorySummary"
@@ -1228,22 +1173,22 @@
       aria-label="待修正记录"
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
-      <div
-        class="glass-card modal-surface w-full max-w-xl rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[90vh] overflow-y-auto"
-      >
-        <button
-          aria-label="关闭待修正记录"
-          onclick="closeQuarantineModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2 pr-8"
-        >
-          <i class="fa-solid fa-triangle-exclamation text-amber-500"></i>
-          待修正记录
-        </h3>
+      <div class="glass-card modal-surface w-full max-w-xl relative">
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭待修正记录"
+            onclick="closeQuarantineModal()"
+            class="dialog-close"
+          >
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2"
+          >
+            <i class="fa-solid fa-triangle-exclamation text-amber-500"></i>
+            待修正记录
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed"
         >
@@ -1275,26 +1220,26 @@
       aria-label="通知设置与测试"
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
-      <div
-        class="glass-card modal-surface w-full max-w-md rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[90vh] overflow-y-auto"
-      >
-        <button
-          aria-label="关闭通知设置"
-          onclick="closeNotifyModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-4 flex items-center gap-2.5 pr-8"
-        >
-          <span
-            class="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm"
+      <div class="glass-card modal-surface w-full max-w-md relative">
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭通知设置"
+            onclick="closeNotifyModal()"
+            class="dialog-close"
           >
-            <i class="fa-solid fa-bell"></i>
-          </span>
-          通知设置与测试
-        </h3>
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+          >
+            <span
+              class="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 flex items-center justify-center text-sm"
+            >
+              <i class="fa-solid fa-bell"></i>
+            </span>
+            通知设置与测试
+          </h3>
+        </header>
         <div class="space-y-2.5 mb-5">
           <label
             class="block text-xs font-bold text-slate-700 dark:text-slate-200"
@@ -1396,26 +1341,26 @@
       aria-label="汇率折算设置"
       class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4"
     >
-      <div
-        class="glass-card modal-surface w-full max-w-md rounded-3xl p-6 relative transition-all duration-200 transform scale-95 opacity-0 max-h-[90vh] overflow-y-auto"
-      >
-        <button
-          aria-label="关闭汇率设置"
-          onclick="closeRatesModal()"
-          class="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <i class="fa-solid fa-xmark"></i>
-        </button>
-        <h3
-          class="text-lg font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2.5 pr-8"
-        >
-          <span
-            class="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-500 flex items-center justify-center text-sm"
+      <div class="glass-card modal-surface w-full max-w-md relative">
+        <header class="dialog-heading">
+          <button
+            aria-label="关闭汇率设置"
+            onclick="closeRatesModal()"
+            class="dialog-close"
           >
-            <i class="fa-solid fa-coins"></i>
-          </span>
-          汇率折算设置（折合 CNY）
-        </h3>
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+          <h3
+            class="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2.5"
+          >
+            <span
+              class="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-500 flex items-center justify-center text-sm"
+            >
+              <i class="fa-solid fa-coins"></i>
+            </span>
+            汇率折算设置（折合 CNY）
+          </h3>
+        </header>
         <p
           class="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed"
         >

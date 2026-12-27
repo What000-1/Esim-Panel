@@ -190,7 +190,7 @@ npm run check
 
 | パス | 役割 |
 | --- | --- |
-| `web/index.html`、`web/styles.css` | 画面とスタイル |
+| `web/index.html`、`web/styles.css`、`web/scenery.svg` | 画面、スタイル、ガラス調の背景 |
 | `web/app.js`、`web/flags.js` | 画面操作、バックアップ、国旗表示 |
 | `shared/phone-cards.js` | BankNav のカードと番号維持条件の静的一覧 |
 | `shared/currencies.js` | ISO 4217 通貨コードの静的一覧 |
@@ -198,10 +198,10 @@ npm run check
 | `worker/entry.js` | HTTP の入口、静的ファイル、同一オリジン制御、Cron |
 | `worker/store.js` | Durable Object、移行、認証、トランザクション、通知状態 |
 | `worker/validation.js`、`worker/telegram.js` | 入力検証、Telegram 配信、更新ボタン |
-| `scripts/build.mjs` | CSS と静的アセットモジュールのビルド |
+| `scripts/build.mjs`、`scripts/icons.mjs` | ローカルアイコン、CSS と静的アセットモジュールのビルド |
 | `tests/` | 回帰テストと Workers ランタイムでのテスト |
 
-HTML のイベント属性はビルド時に外部スクリプトのリスナーへ変換するため、公開ページにはインラインスクリプトがありません。カードのイベントにはイベント委譲を使い、利用者が入力した項目はテキストとして表示します。CSS とバックアップ用ライブラリは Worker から配信し、アイコンフォントと国旗画像は外部 CDN から読み込みます。
+HTML のイベント属性はビルド時に外部スクリプトのリスナーへ変換するため、公開ページにはインラインスクリプトがありません。カードのイベントにはイベント委譲を使い、利用者が入力した項目はテキストとして表示します。CSS、ベクターアイコン、背景とバックアップ用ライブラリは Worker から配信し、国旗画像は外部 CDN から読み込みます。画面の動きや透明度を抑えるシステム設定に対応しています。
 
 ## ライセンス
 

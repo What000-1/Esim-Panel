@@ -190,7 +190,7 @@ Imports validate every record before saving anything and identify invalid record
 
 | Path | Responsibility |
 | --- | --- |
-| `web/index.html`, `web/styles.css` | Page markup and styles |
+| `web/index.html`, `web/styles.css`, `web/scenery.svg` | Page markup, styles and glass backdrop |
 | `web/app.js`, `web/flags.js` | Interactions, backups and country flags |
 | `shared/phone-cards.js` | Static BankNav preset catalogue |
 | `shared/currencies.js` | Static list of ISO 4217 currency codes |
@@ -198,10 +198,10 @@ Imports validate every record before saving anything and identify invalid record
 | `worker/entry.js` | HTTP entry point, static assets, same-origin rules and Cron |
 | `worker/store.js` | Durable Object, migration, authentication, transactions and notification state |
 | `worker/validation.js`, `worker/telegram.js` | Input validation, Telegram delivery and renewal buttons |
-| `scripts/build.mjs` | Builds local CSS and the static asset module |
+| `scripts/build.mjs`, `scripts/icons.mjs` | Builds local icons, CSS and the static asset module |
 | `tests/` | Regression and Workers runtime tests |
 
-At build time, static HTML event handlers become external script listeners, so the deployed page has no inline scripts. Card events use delegation, and user fields render as text. The Worker serves the CSS and backup library; icon fonts and flag images still load from third-party CDNs.
+At build time, static HTML event handlers become external script listeners, so the deployed page has no inline scripts. Card events use delegation, and user fields render as text. The Worker serves the CSS, vector icons, backdrop and backup library. Flag images load from a third-party CDN. The interface respects system preferences for reduced motion and transparency.
 
 ## License
 

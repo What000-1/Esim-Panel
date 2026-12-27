@@ -22,10 +22,8 @@ let searchTimer = null;
 const cardRenderCache = new Map();
 let renewTarget = null; // { id, cycle, cycleUnit, expireDate, name } 或 { isBatch: true, cards, ids, visibleIds, revision }
 let renewalHistoryTarget = null;
-const LOGIN_BUTTON_LABEL =
-  '<i class="fa-solid fa-arrow-right-to-bracket"></i> 登录面板';
-const SEND_CODE_LABEL =
-  '<i class="fa-brands fa-telegram text-lg"></i> 向 TG 机器人获取验证码';
+const LOGIN_BUTTON_LABEL = document.getElementById("loginBtn").innerHTML;
+const SEND_CODE_LABEL = document.getElementById("sendCodeBtn").innerHTML;
 const IMPORT_BUTTON_LABEL = document.getElementById("importBtn").innerHTML;
 let formNoRenewal = false; // 表单当前是否按“无需保号”处理（与界面显示保持一致）
 let telegramButtonsEnabled = false; // 服务端是否已为提醒消息启用续期按钮
@@ -38,10 +36,13 @@ let quarantineItems = [];
 
 function applyTheme(dark) {
   document.documentElement.classList.toggle("dark", dark);
-  document.querySelectorAll(".theme-toggle-btn i").forEach((icon) => {
-    icon.className = dark
-      ? "fa-solid fa-sun text-amber-400 text-sm"
-      : "fa-solid fa-moon text-sm";
+  document.querySelectorAll(".theme-toggle-btn").forEach((button) => {
+    const label = dark ? "切换至浅色模式" : "切换至深色模式";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.querySelector("i").className = dark
+      ? "fa-solid fa-sun"
+      : "fa-solid fa-moon";
   });
 }
 
@@ -56,15 +57,47 @@ function initTheme() {
   applyTheme(saved ? saved === "dark" : prefersDark);
 }
 
-function toggleTheme() {
+function reduceMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
+function toggleTheme(button) {
   const nextDark = !document.documentElement.classList.contains("dark");
-  applyTheme(nextDark);
-  try {
-    localStorage.setItem("esim_theme", nextDark ? "dark" : "light");
-  } catch {}
+  const change = () => {
+    applyTheme(nextDark);
+    try {
+      localStorage.setItem("esim_theme", nextDark ? "dark" : "light");
+    } catch {}
+  };
+  if (!button || !document.startViewTransition || reduceMotion()) {
+    change();
+    return;
+  }
+  const rect = button.getBoundingClientRect();
+  const root = document.documentElement;
+  root.style.setProperty("--switch-x", rect.left + rect.width / 2 + "px");
+  root.style.setProperty("--switch-y", rect.top + rect.height / 2 + "px");
+  document.startViewTransition(change);
 }
 
 initTheme();
+
+// Track light only on the small, reflective surfaces. No document-wide
+// pointer listener or idle frame loop, even with hundreds of number cards.
+let glintFrame;
+function trackGlint(event) {
+  if (event.pointerType === "touch" || reduceMotion()) return;
+  const surface = event.target.closest(".login-panel, .stat-card");
+  if (!surface) return;
+  cancelAnimationFrame(glintFrame);
+  glintFrame = requestAnimationFrame(() => {
+    const rect = surface.getBoundingClientRect();
+    surface.style.setProperty("--glint-x", event.clientX - rect.left + "px");
+    surface.style.setProperty("--glint-y", event.clientY - rect.top + "px");
+  });
+}
+for (const selector of [".login-panel", "#stats-container"])
+  document.querySelector(selector).addEventListener("pointermove", trackGlint);
 
 // ================= XSS 防护 =================
 function escapeHTML(str) {
@@ -164,6 +197,60 @@ async function mutate(url, method, body, revision = dataRevision) {
   }
 }
 
+// The native input owns autofill, selection, and keyboard navigation. The six
+// decorative cells mirror it, so assistive tools only encounter one field.
+const codeInput = document.getElementById("authCode");
+const codeDigits = document.querySelectorAll(".code-digits span");
+const authHint = document.getElementById("authHint");
+const defaultHint = authHint.querySelector("span").textContent;
+
+function setAuthHint(message = defaultHint, error = false) {
+  authHint.querySelector("span").textContent = message;
+  authHint.classList.toggle("error", error);
+  codeInput.setAttribute("aria-invalid", String(error));
+}
+
+function syncCodeDigits() {
+  const { value, selectionStart, selectionEnd } = codeInput;
+  codeDigits.forEach((cell, index) => {
+    const digit = value[index] || "";
+    if (cell.textContent !== digit) cell.textContent = digit;
+    cell.classList.toggle("current", index === Math.min(selectionStart, 5));
+    cell.classList.toggle(
+      "selected",
+      index >= selectionStart && index < selectionEnd,
+    );
+  });
+}
+
+codeInput.addEventListener("input", () => {
+  const clean = codeInput.value.replace(/\D/g, "");
+  if (clean !== codeInput.value) codeInput.value = clean;
+  if (authHint.classList.contains("error")) setAuthHint();
+  syncCodeDigits();
+});
+codeInput.addEventListener("paste", (event) => {
+  const digits = event.clipboardData?.getData("text").replace(/[\s-]/g, "");
+  if (!/^\d{6}$/.test(digits)) return;
+  event.preventDefault();
+  codeInput.value = digits;
+  codeInput.dispatchEvent(new Event("input", { bubbles: true }));
+});
+codeInput.addEventListener("click", (event) => {
+  if (!event.detail || !codeInput.clientWidth) return;
+  const index = Math.floor((event.offsetX * 6) / codeInput.clientWidth);
+  codeInput.setSelectionRange(index, index + 1);
+  syncCodeDigits();
+});
+for (const name of ["focus", "selectionchange", "keyup", "select"])
+  codeInput.addEventListener(name, syncCodeDigits);
+
+function resetCode() {
+  codeInput.value = "";
+  setAuthHint();
+  syncCodeDigits();
+}
+
 async function sendAuthCode() {
   const btn = document.getElementById("sendCodeBtn");
   if (btn.disabled) return;
@@ -179,6 +266,9 @@ async function sendAuthCode() {
     if (response.ok && data.success) {
       sessionStorage.setItem("esim_challenge_id", data.challengeId);
       clearInterval(countdownInterval);
+      resetCode();
+      setAuthHint("验证码已发送至 Telegram，5 分钟内有效");
+      codeInput.focus();
       let timeLeft = 60;
       btn.innerHTML = `<i class="fa-solid fa-clock mr-2"></i> ${timeLeft} 秒后可重发`;
       countdownInterval = setInterval(() => {
@@ -192,13 +282,13 @@ async function sendAuthCode() {
         }
       }, 1000);
     } else {
-      alert("发送失败: " + (data.message || "后端未配置机器人信息"));
+      setAuthHint(data.message || "请先配置 Telegram 机器人", true);
       btn.disabled = false;
       btn.innerHTML = SEND_CODE_LABEL;
     }
   } catch (e) {
     if (generation !== sessionGeneration) return;
-    alert("网络错误，发送失败");
+    setAuthHint("网络错误，发送失败", true);
     btn.disabled = false;
     btn.innerHTML = SEND_CODE_LABEL;
   }
@@ -208,8 +298,14 @@ async function verifyCode() {
   const generation = sessionGeneration;
   const code = document.getElementById("authCode").value.trim();
   const challengeId = sessionStorage.getItem("esim_challenge_id");
-  if (!/^\d{6}$/.test(code) || !challengeId)
-    return alert("请先获取验证码，并输入 6 位数字");
+  if (!challengeId || !/^\d{6}$/.test(code)) {
+    setAuthHint(
+      challengeId ? "请输入 6 位数字验证码" : "请先获取 Telegram 验证码",
+      true,
+    );
+    (challengeId ? codeInput : document.getElementById("sendCodeBtn")).focus();
+    return;
+  }
   const btn = document.getElementById("loginBtn");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -227,10 +323,13 @@ async function verifyCode() {
     sessionGeneration++;
     sessionStorage.setItem("esim_auth_token", data.token);
     sessionStorage.removeItem("esim_challenge_id");
-    document.getElementById("authCode").value = "";
+    resetCode();
     await fetchEsimData();
   } catch (e) {
-    alert(e.message || "网络错误，验证失败");
+    if (generation !== sessionGeneration) return;
+    setAuthHint(e.message || "网络错误，验证失败", true);
+    codeInput.focus();
+    codeInput.select();
   } finally {
     btn.disabled = false;
     btn.innerHTML = LOGIN_BUTTON_LABEL;
@@ -238,27 +337,9 @@ async function verifyCode() {
 }
 
 function setBatchButtonVisual(active) {
-  const btn = document.getElementById("batchModeBtn");
-  const activeClasses = [
-    "bg-blue-50",
-    "dark:bg-blue-950/70",
-    "border-blue-300",
-    "dark:border-blue-700",
-    "text-blue-700",
-    "dark:text-blue-300",
-  ];
-  const idleClasses = [
-    "bg-white/80",
-    "dark:bg-slate-800/80",
-    "text-slate-700",
-    "dark:text-slate-200",
-    "border-slate-200/90",
-    "dark:border-slate-700",
-  ];
-  btn.classList.toggle("ring-2", active);
-  btn.classList.toggle("ring-blue-500/20", active);
-  for (const cls of activeClasses) btn.classList.toggle(cls, active);
-  for (const cls of idleClasses) btn.classList.toggle(cls, !active);
+  document
+    .getElementById("batchModeBtn")
+    .setAttribute("aria-pressed", String(active));
 }
 
 async function logout(revoke = true) {
@@ -290,6 +371,7 @@ async function logout(revoke = true) {
   document.getElementById("stats-container").replaceChildren();
   document.getElementById("searchInput").value = "";
   document.getElementById("service-status").textContent = "";
+  document.getElementById("refreshBtn").removeAttribute("aria-busy");
   document.getElementById("telegramButtonsBtn").classList.add("hidden");
   telegramButtonsEnabled = false;
   statusFilter = "all";
@@ -316,6 +398,8 @@ async function logout(revoke = true) {
   document.getElementById("status-filter-container").replaceChildren();
   document.getElementById("tag-filter-container").replaceChildren();
   setBatchButtonVisual(false);
+  toggleFilters(false);
+  document.getElementById("filterCount").textContent = "";
   for (const id of [
     "addModal",
     "renewModal",
@@ -339,12 +423,12 @@ async function logout(revoke = true) {
     "exportPassword",
     "importPassword",
     "importFile",
-    "authCode",
     "renewCostInput",
     "newRateCode",
     "newRateValue",
   ])
     document.getElementById(id).value = "";
+  resetCode();
   document.getElementById("loginBtn").disabled = false;
   document.getElementById("loginBtn").innerHTML = LOGIN_BUTTON_LABEL;
   document.getElementById("sendCodeBtn").disabled = false;
@@ -449,7 +533,8 @@ function visibleSelectedEsims() {
 
 function filterAndRender() {
   // A refresh may have removed the last card matching a dynamic filter.
-  renderFilterBars();
+  const counts = renderFilterBars();
+  renderStats(counts);
   renderCards(filteredEsims());
 }
 
@@ -463,11 +548,13 @@ function setSort(key) {
   // 更新按钮 UI
   document.querySelectorAll(".sort-btn").forEach((btn) => {
     btn.classList.remove("active");
+    btn.setAttribute("aria-pressed", "false");
     btn.querySelector(".sort-dir").textContent = "";
   });
   const activeBtn = document.getElementById("sort-" + key);
   if (activeBtn) {
     activeBtn.classList.add("active");
+    activeBtn.setAttribute("aria-pressed", "true");
     activeBtn.querySelector(".sort-dir").textContent = currentSort.asc
       ? "↑"
       : "↓";
@@ -573,6 +660,8 @@ async function batchDelete() {
 
 async function fetchEsimData() {
   const generation = ++fetchGeneration;
+  const refresh = document.getElementById("refreshBtn");
+  refresh.setAttribute("aria-busy", "true");
   const container = document.getElementById("esim-container");
   try {
     const response = await apiRequest(WORKER_API_URL, {
@@ -638,7 +727,15 @@ async function fetchEsimData() {
         e.message + "，可点击刷新重试。";
       if (!esimData.length) container.textContent = "暂时无法加载数据。";
     }
+  } finally {
+    if (generation === fetchGeneration) refresh.removeAttribute("aria-busy");
   }
+}
+
+function toggleFilters(force) {
+  const toggle = document.getElementById("filterToggle");
+  const expanded = force ?? toggle.getAttribute("aria-expanded") !== "true";
+  toggle.setAttribute("aria-expanded", String(expanded));
 }
 
 function renderFilterBars() {
@@ -672,6 +769,10 @@ function renderFilterBars() {
   if (tagFilter && !allTags.has(tagFilter)) tagFilter = "";
   if (["archived", "noRenewal"].includes(statusFilter) && !counts[statusFilter])
     statusFilter = "all";
+  const filterCount = Number(statusFilter !== "all") + Number(!!tagFilter);
+  document.getElementById("filterCount").textContent = filterCount
+    ? String(filterCount)
+    : "";
   const pills = [
     { key: "all", label: `全部活跃 (${counts.all})`, dot: "bg-blue-500" },
     {
@@ -704,31 +805,32 @@ function renderFilterBars() {
         ]
       : []),
   ];
+  // Preserve keyboard focus when a search or a status change updates counts.
+  const focused = document.activeElement;
+  const previous = focused?.closest("#filter-bar button")?.dataset;
   statusContainer.innerHTML = pills
     .map(
-      (pill) =>
-        `<button type="button" data-status-filter="${pill.key}" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-semibold border transition-all tabular-nums ${
-          statusFilter === pill.key
-            ? "bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-600/20"
-            : "bg-white dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-600 dark:hover:text-blue-300"
-        }"><span class="w-1.5 h-1.5 rounded-full ${statusFilter === pill.key ? "bg-white" : pill.dot}"></span>${escapeHTML(pill.label)}</button>`,
+      ({ key, label, dot }) =>
+        `<button type="button" data-status-filter="${key}" aria-pressed="${statusFilter === key}">
+       <span class="w-1.5 h-1.5 rounded-full ${dot}"></span>${escapeHTML(label)}
+     </button>`,
     )
     .join("");
-  if (allTags.size) {
-    tagContainer.innerHTML = [...allTags]
-      .sort((a, b) => a.localeCompare(b, "zh-CN"))
-      .map(
-        (tag) =>
-          `<button type="button" data-tag-filter="${escapeHTML(tag)}" class="px-2.5 py-1 rounded-full font-semibold border transition-all ${
-            tagFilter === tag
-              ? "bg-indigo-600 text-white border-indigo-600 shadow-sm shadow-indigo-600/20"
-              : "bg-indigo-50/80 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200/70 dark:border-indigo-800/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/70"
-          }"># ${escapeHTML(tag)}</button>`,
-      )
-      .join("");
-  } else {
-    tagContainer.replaceChildren();
+  tagContainer.innerHTML = [...allTags]
+    .sort((a, b) => a.localeCompare(b, "zh-CN"))
+    .map(
+      (tag) =>
+        `<button type="button" data-tag-filter="${escapeHTML(tag)}" aria-pressed="${tagFilter === tag}"># ${escapeHTML(tag)}</button>`,
+    )
+    .join("");
+  if (previous) {
+    const key = previous.statusFilter ? "statusFilter" : "tagFilter";
+    const buttons = document.querySelectorAll("#filter-bar button");
+    [...buttons]
+      .find((item) => item.dataset[key] === previous[key])
+      ?.focus({ preventScroll: true });
   }
+  return counts;
 }
 
 function renderCostSummary() {
@@ -771,11 +873,54 @@ function renderCostSummary() {
   el.classList.remove("hidden");
 }
 
+// Limit layout reads and animations to the first few rows, even for large imports.
+function replaceCardList(container, nodes) {
+  if (typeof container.animate !== "function" || reduceMotion()) {
+    container.replaceChildren(...nodes);
+    return;
+  }
+  const moving = nodes.slice(0, 12);
+  const oldPositions = new Map();
+  for (const card of moving) {
+    if (card.parentElement === container)
+      oldPositions.set(card, card.getBoundingClientRect());
+    for (const animation of card.getAnimations?.() || [])
+      if (animation.id === "card-move") animation.cancel();
+  }
+  container.replaceChildren(...nodes);
+  const positions = moving.map((card) => card.getBoundingClientRect());
+  moving.forEach((card, index) => {
+    const to = positions[index];
+    if (to.top > window.innerHeight || to.bottom < 0) return;
+    const from = oldPositions.get(card);
+    const x = from ? from.left - to.left : 0;
+    const y = from ? from.top - to.top : 12;
+    if (from && Math.abs(x) < 1 && Math.abs(y) < 1) return;
+    // Large jumps and newly revealed cards fade up in place.
+    const slide = from && Math.abs(y) <= to.height + 40;
+    card.animate(
+      [
+        {
+          translate: slide ? `${x}px ${y}px` : "0 12px",
+          opacity: slide ? 1 : 0,
+        },
+        { translate: "0 0", opacity: 1 },
+      ],
+      {
+        id: "card-move",
+        duration: 380,
+        easing: "cubic-bezier(.2,.8,.2,1)",
+        delay: slide ? 0 : index * 24,
+        fill: "backwards",
+      },
+    );
+  });
+}
+
 function renderCards(esims) {
   const container = document.getElementById("esim-container");
 
   updateCurrentDate();
-  renderStats();
   renderCostSummary();
 
   // Keep filtered-out cards reusable, but release deleted cards and old sessions.
@@ -786,13 +931,15 @@ function renderCards(esims) {
   const today = todayString();
 
   if (esims.length === 0) {
+    const empty = !esimData.length;
     container.innerHTML = `
-      <div class="col-span-full text-center py-16 px-4 rounded-2xl border border-dashed border-slate-300/80 dark:border-slate-700 bg-white/40 dark:bg-slate-900/30">
-        <div class="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 flex items-center justify-center mx-auto mb-3 text-2xl">
-          <i class="fa-solid fa-sim-card"></i>
-        </div>
-        <p class="text-slate-700 dark:text-slate-200 font-semibold text-sm">没有匹配的号码记录</p>
-        <p class="text-slate-400 dark:text-slate-500 text-xs mt-1">尝试清除搜索关键词、切换筛选条件或点击右上角「添加号码」</p>
+      <div class="empty-state glass-panel col-span-full">
+        <i class="fa-solid fa-${empty ? "sim-card" : "magnifying-glass"}" aria-hidden="true"></i>
+        <h3>${empty ? "添加你的第一张号卡" : "没有匹配的号码记录"}</h3>
+        <p>${empty ? "记录到期日期和保号周期，及时收到续期提醒。" : "试试其他关键词或筛选条件。"}</p>
+        <button type="button" class="lens" data-action="${empty ? "add" : "reset"}">
+          ${empty ? "添加号码" : "清除搜索和筛选"}
+        </button>
       </div>`;
     updateSelectedCount();
     return;
@@ -810,7 +957,6 @@ function renderCards(esims) {
     const diffDays = trackExpiry ? daysBetween(today, sim.expireDate) : 0;
     const reminderDays = sim.reminderDays ?? 15;
 
-    let accentBar = "from-emerald-400 to-teal-500";
     let statusColor = "bg-gradient-to-r from-emerald-400 to-teal-500";
     let statusText = "状态安全";
     let badgeClass =
@@ -818,35 +964,29 @@ function renderCards(esims) {
     let icon = "fa-circle-check text-emerald-500";
 
     if (archived) {
-      accentBar =
-        "from-slate-300 to-slate-400 dark:from-slate-600 dark:to-slate-700";
       statusColor = "bg-slate-400";
       statusText = "已归档";
       badgeClass =
         "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700";
       icon = "fa-box-archive text-slate-400";
     } else if (noRenewal) {
-      accentBar = "from-teal-400 to-cyan-500";
       statusText = "无需保号";
       badgeClass =
         "bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/70";
       icon = "fa-infinity text-teal-500";
     } else if (diffDays <= 0) {
-      accentBar = "from-rose-600 to-red-700";
       statusColor = "bg-rose-600";
       statusText = diffDays === 0 ? "今日到期" : "已过期";
       badgeClass =
         "bg-rose-100 dark:bg-rose-950/90 text-rose-800 dark:text-rose-200 border-rose-300/80 dark:border-rose-800";
       icon = "fa-circle-exclamation text-rose-600 dark:text-rose-400";
     } else if (diffDays <= reminderDays) {
-      accentBar = "from-rose-500 to-orange-500";
       statusColor = "bg-gradient-to-r from-rose-500 to-orange-500";
       statusText = "即将过期";
       badgeClass =
         "bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-800/70";
       icon = "fa-triangle-exclamation text-rose-500";
     } else if (diffDays <= reminderDays * 3) {
-      accentBar = "from-amber-400 to-orange-400";
       statusColor = "bg-gradient-to-r from-amber-400 to-orange-400";
       statusText = "建议关注";
       badgeClass =
@@ -865,7 +1005,7 @@ function renderCards(esims) {
       : "";
 
     const accountHTML = sim.account
-      ? `<div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 mb-2.5 bg-slate-50/80 dark:bg-slate-800/60 rounded-xl px-3 py-1.5 border border-slate-200/60 dark:border-slate-700/60"><span class="truncate"><i class="fa-regular fa-user mr-1.5 text-slate-400"></i>${escapeHTML(sim.account)}</span><button type="button" data-action="copy" data-copy-text="${escapeHTML(sim.account)}" class="text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 flex-shrink-0 transition-colors" title="复制账号/载体"><i class="fa-regular fa-copy"></i></button></div>`
+      ? `<div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 mb-2.5 bg-slate-50/80 dark:bg-slate-800/60 rounded-xl px-3 py-1.5 border border-slate-200/60 dark:border-slate-700/60"><span class="truncate"><i class="fa-regular fa-user mr-1.5 text-slate-400"></i>${escapeHTML(sim.account)}</span><button type="button" data-action="copy" data-copy-text="${escapeHTML(sim.account)}" class="text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 flex-shrink-0 transition-colors" title="复制账号/载体" aria-label="复制账号/载体"><i class="fa-regular fa-copy"></i></button></div>`
       : "";
 
     const metaChips = [];
@@ -882,7 +1022,7 @@ function renderCards(esims) {
         `<span class="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700 px-2 py-0.5 rounded-md"># ${escapeHTML(tag)}</span>`,
       );
     const metaHTML = metaChips.length
-      ? `<div class="flex flex-wrap gap-1.5 mb-3 text-[11px] font-medium">${metaChips.join("")}</div>`
+      ? `<div class="meta-chips flex flex-wrap gap-1.5 mb-3 text-xs font-medium">${metaChips.join("")}</div>`
       : "";
 
     const renewalHistoryCount = Array.isArray(sim.renewalHistory)
@@ -916,14 +1056,14 @@ function renderCards(esims) {
         : "-";
     const brand = PHONE_CARDS.find((card) => card.id === sim.brandId);
     const brandHTML = brand
-      ? `<p class="text-xs text-slate-400 dark:text-slate-500 mt-0.5 truncate">${escapeHTML(brand.region)} · ${escapeHTML(brand.name)}</p>`
+      ? `<p class="brand-line text-xs mt-0.5 truncate">${escapeHTML(brand.region)} · ${escapeHTML(brand.name)}</p>`
       : "";
 
     // 批量模式复选框
     const isSelected = selectedIds.has(sim.id);
-    const checkboxHTML = `<div class="card-checkbox absolute top-5 left-4 z-20">
+    const checkboxHTML = `<label class="card-checkbox">
             <input type="checkbox" class="card-select-input w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer" ${isSelected ? "checked" : ""} data-select-id="${escapeHTML(sim.id)}" aria-label="选择 ${escapeHTML(sim.name)}">
-        </div>`;
+        </label>`;
 
     const timingHTML = noRenewal
       ? `<div class="flex items-center justify-between text-xs py-1">
@@ -937,18 +1077,18 @@ function renderCards(esims) {
            </div>`
         : `<div class="flex justify-between items-baseline text-xs mb-1.5">
              <span class="text-slate-500 dark:text-slate-400 font-medium">剩余时间</span>
-             <span class="font-mono text-sm font-bold tabular-nums ${diffDays <= reminderDays ? "text-rose-600 dark:text-rose-400" : "text-slate-900 dark:text-white"}">${diffDays < 0 ? "0" : diffDays} <span class="text-xs font-sans font-semibold">天</span></span>
+             <span class="remaining font-bold tabular-nums ${diffDays <= reminderDays ? "text-rose-600 dark:text-rose-400" : "text-slate-900 dark:text-white"}">${diffDays < 0 ? "0" : diffDays} <span class="text-xs font-sans font-semibold">天</span></span>
            </div>
-           <div class="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 mb-2 overflow-hidden">
-             <div class="${statusColor} h-2 rounded-full transition-all duration-700" style="width: ${percent}%"></div>
+           <div class="progress-track">
+             <div class="${statusColor} h-full rounded-full" style="width: ${percent}%"></div>
            </div>
-           <div class="flex justify-between text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+           <div class="timing-details">
              <span><i class="fa-solid fa-arrows-rotate mr-1 text-slate-400"></i>周期: ${escapeHTML(cycleLabel)}</span>
              <span class="font-mono tabular-nums">到期日: ${escapeHTML(sim.expireDate)}</span>
            </div>`;
 
     const copyNumberBtn = sim.number
-      ? `<button type="button" data-action="copy" data-copy-text="${escapeHTML(sim.number)}" class="text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 flex-shrink-0 transition-colors ml-0.5" title="复制号码"><i class="fa-regular fa-copy text-xs"></i></button>`
+      ? `<button type="button" data-action="copy" data-copy-text="${escapeHTML(sim.number)}" class="text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 flex-shrink-0 transition-colors ml-0.5" title="复制号码" aria-label="复制号码"><i class="fa-regular fa-copy text-xs"></i></button>`
       : "";
 
     const subBadgesHTML = statusSubBadges.length
@@ -956,8 +1096,7 @@ function renderCards(esims) {
       : "";
 
     const cardHTML = `
-            <div class="glass-card rounded-2xl relative overflow-hidden group flex flex-col h-full ${isSelected ? "card-selected" : ""} ${archived ? "opacity-80" : ""}" data-id="${escapeHTML(sim.id)}">
-                <div class="h-1 w-full bg-gradient-to-r ${accentBar}"></div>
+            <div class="glass-card sim-card relative flex flex-col h-full" data-id="${escapeHTML(sim.id)}">
                 ${checkboxHTML}
 
                 <div class="p-5 flex flex-col flex-1">
@@ -974,7 +1113,7 @@ function renderCards(esims) {
 
                     <!-- 号码胶囊栏 -->
                     <div class="mb-2.5">
-                        <div class="inline-flex items-center gap-2 max-w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70">
+                        <div class="number-line">
                             ${flagEmoji}
                             <span class="font-mono text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 truncate">${escapeHTML(sim.number || "未登记号码")}</span>
                             ${copyNumberBtn}
@@ -989,7 +1128,7 @@ function renderCards(esims) {
                     <!-- 底部进度与操作栏 -->
                     <div class="mt-auto pt-3 border-t border-slate-100 dark:border-slate-700/60">
                         ${timingHTML}
-                        <div class="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-700/50 flex items-center justify-between gap-2">
+                        <div class="card-actions">
                             <div>
                                 ${
                                   noRenewal
@@ -1000,14 +1139,14 @@ function renderCards(esims) {
                                 }
                             </div>
                             <div class="flex items-center gap-1">
-                                <button data-action="edit" data-card-id="${escapeHTML(sim.id)}" class="w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors" title="编辑卡片资料">
+                                <button data-action="edit" data-card-id="${escapeHTML(sim.id)}" class="w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors" title="编辑卡片资料" aria-label="编辑卡片资料">
                                     <i class="fa-solid fa-pen text-xs"></i>
                                 </button>
-                                <button data-action="history" data-card-id="${escapeHTML(sim.id)}" class="relative w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/50 flex items-center justify-center transition-colors" title="查看续期记录（${renewalHistoryCount}）">
+                                <button data-action="history" data-card-id="${escapeHTML(sim.id)}" class="relative w-8 h-8 rounded-lg text-slate-500 dark:text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/50 flex items-center justify-center transition-colors" title="查看续期记录（${renewalHistoryCount}）" aria-label="查看续期记录（${renewalHistoryCount}）">
                                     <i class="fa-solid fa-clock-rotate-left text-xs"></i>
                                     ${renewalHistoryCounter}
                                 </button>
-                                <button data-action="delete" data-card-id="${escapeHTML(sim.id)}" class="w-8 h-8 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center justify-center transition-colors" title="删除号码">
+                                <button data-action="delete" data-card-id="${escapeHTML(sim.id)}" class="w-8 h-8 rounded-lg text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center justify-center transition-colors" title="删除号码" aria-label="删除号码">
                                     <i class="fa-solid fa-trash-can text-xs"></i>
                                 </button>
                             </div>
@@ -1034,7 +1173,7 @@ function renderCards(esims) {
     container.children.length !== cardNodes.length ||
     cardNodes.some((node, index) => container.children[index] !== node)
   )
-    container.replaceChildren(...cardNodes);
+    replaceCardList(container, cardNodes);
 
   updateSelectedCount();
 }
@@ -1913,98 +2052,77 @@ async function importData() {
   }
 }
 
-function renderStats() {
-  let safeCount = 0,
-    warningCount = 0,
-    dangerCount = 0;
-  const today = todayString();
-  for (const sim of esimData) {
-    if (sim.archived) continue;
-    if (sim.noRenewal) {
-      safeCount++;
-      continue;
-    }
-    const days = daysBetween(today, sim.expireDate);
-    const reminder = sim.reminderDays ?? 15;
-    if (days <= reminder) dangerCount++;
-    else if (days <= reminder * 3) warningCount++;
-    else safeCount++;
-  }
-  // 统计区域（基于全部活跃数据，而非过滤后的）
+// The rings use the same unfiltered totals as the status buttons.
+function renderStats({ safe, warning, danger, all: total }) {
   const container = document.getElementById("stats-container");
-  const counts = [safeCount, warningCount, dangerCount];
-  const keys = ["safe", "warning", "danger"];
-  const current = [...container.querySelectorAll(".text-3xl")];
-  if (current.length === 3) {
-    current.forEach((node, index) => {
-      if (node.textContent !== String(counts[index]))
-        node.textContent = String(counts[index]);
-      const card = node.closest("[data-status-filter]");
-      if (card) {
-        const active = statusFilter === keys[index];
-        card.classList.toggle("ring-2", active);
-        card.classList.toggle("ring-blue-500", active);
-      }
-    });
-    return;
+  const stats = [
+    { key: "safe", label: "安全卡片", icon: "shield", count: safe },
+    { key: "warning", label: "建议关注", icon: "clock", count: warning },
+    { key: "danger", label: "告警 / 过期", icon: "bell", count: danger },
+  ];
+  if (!container.childElementCount) {
+    container.innerHTML = stats
+      .map(
+        ({ key, label, icon }) => `
+      <button type="button" class="glass-card stat-card" data-status-filter="${key}">
+        <span class="stat-info">
+          <span class="stat-label">${label}</span>
+          <span><strong class="text-3xl tabular-nums"></strong> 张</span>
+        </span>
+        <span class="stat-ring" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="5">
+            <circle cx="32" cy="32" r="27" opacity=".14"/>
+            <circle class="stat-arc" cx="32" cy="32" r="27" pathLength="100"
+              stroke-dasharray="100" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+          </svg>
+          <i class="fa-solid fa-${icon}"></i>
+        </span>
+      </button>`,
+      )
+      .join("");
   }
-  container.innerHTML = `
-        <div role="button" tabindex="0" data-status-filter="safe" class="glass-card cursor-pointer rounded-2xl p-4 sm:p-5 flex items-center justify-between relative overflow-hidden ${statusFilter === "safe" ? "ring-2 ring-blue-500" : ""}">
-            <div class="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-emerald-400 to-teal-500"></div>
-            <div class="pl-2">
-                <p class="text-slate-500 dark:text-slate-400 text-xs font-bold tracking-wide">安全卡片</p>
-                <p class="text-3xl font-extrabold text-slate-900 dark:text-white mt-1 tabular-nums">${safeCount}</p>
-                <p class="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">有效期充裕或免保号</p>
-            </div>
-            <div class="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border border-emerald-200/70 dark:border-emerald-800/60 flex items-center justify-center flex-shrink-0">
-                <i class="fa-solid fa-shield text-lg"></i>
-            </div>
-        </div>
-        <div role="button" tabindex="0" data-status-filter="warning" class="glass-card cursor-pointer rounded-2xl p-4 sm:p-5 flex items-center justify-between relative overflow-hidden ${statusFilter === "warning" ? "ring-2 ring-blue-500" : ""}">
-            <div class="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-amber-400 to-orange-400"></div>
-            <div class="pl-2">
-                <p class="text-slate-500 dark:text-slate-400 text-xs font-bold tracking-wide">建议关注</p>
-                <p class="text-3xl font-extrabold text-slate-900 dark:text-white mt-1 tabular-nums">${warningCount}</p>
-                <p class="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">临近提前关注窗口</p>
-            </div>
-            <div class="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400 border border-amber-200/70 dark:border-amber-800/60 flex items-center justify-center flex-shrink-0">
-                <i class="fa-solid fa-clock text-lg"></i>
-            </div>
-        </div>
-        <div role="button" tabindex="0" data-status-filter="danger" class="glass-card cursor-pointer rounded-2xl p-4 sm:p-5 flex items-center justify-between relative overflow-hidden ${statusFilter === "danger" ? "ring-2 ring-blue-500" : ""}">
-            <div class="absolute inset-y-0 left-0 w-1 bg-gradient-to-b from-rose-500 to-red-600"></div>
-            <div class="pl-2">
-                <p class="text-slate-500 dark:text-slate-400 text-xs font-bold tracking-wide">告警 / 过期</p>
-                <p class="text-3xl font-extrabold text-slate-900 dark:text-white mt-1 tabular-nums">${dangerCount}</p>
-                <p class="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">需尽快完成保号续期</p>
-            </div>
-            <div class="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 border border-rose-200/70 dark:border-rose-800/60 flex items-center justify-center flex-shrink-0">
-                <i class="fa-solid fa-triangle-exclamation text-lg"></i>
-            </div>
-        </div>
-    `;
+  stats.forEach(({ key, count }, index) => {
+    const card = container.children[index];
+    card.setAttribute("aria-pressed", String(statusFilter === key));
+    const number = card.querySelector("strong");
+    if (number.textContent !== String(count))
+      number.textContent = String(count);
+    const arc = card.querySelector(".stat-arc");
+    arc.style.strokeDashoffset = total ? 100 - (100 * count) / total : 100;
+    arc.style.opacity = count ? 1 : 0;
+  });
 }
+
 const dialogFocus = new Map();
 function showDialog(id) {
-  dialogFocus.set(id, document.activeElement);
+  const source = document.activeElement;
+  dialogFocus.set(
+    id,
+    source?.closest("#backupMenu")
+      ? document.getElementById("backupMenuBtn")
+      : source,
+  );
   const modal = document.getElementById(id);
+  modal.inert = false;
   modal.classList.remove("hidden");
-  modal.firstElementChild.classList.remove("scale-95", "opacity-0");
-  modal.firstElementChild.classList.add("scale-100", "opacity-100");
+  modal.firstElementChild.scrollTop = 0;
   document.body.style.overflow = "hidden";
   for (const background of ["login-container", "main-container", "batchBar"])
     document.getElementById(background).inert = true;
   modal.querySelector("input,button,select,textarea")?.focus();
 }
 function hideDialog(id) {
-  document.getElementById(id).classList.add("hidden");
+  const modal = document.getElementById(id);
+  modal.inert = true;
+  modal.classList.add("hidden");
   if (!document.querySelector('[role="dialog"]:not(.hidden)')) {
     document.body.style.overflow = "";
     for (const background of ["login-container", "main-container", "batchBar"])
       document.getElementById(background).inert = false;
   }
   const target = dialogFocus.get(id);
-  if (target?.isConnected && !target.closest(".hidden")) target.focus();
+  if (target?.isConnected && !target.closest(".hidden"))
+    target.focus({ preventScroll: true });
   dialogFocus.delete(id);
 }
 function toggleBackupMenu(force) {
@@ -2046,7 +2164,9 @@ async function retryNotifications() {
 }
 function setTelegramButtonsState(enabled) {
   telegramButtonsEnabled = enabled;
-  document.getElementById("telegramButtonsBtn").classList.remove("hidden");
+  const toggle = document.getElementById("telegramButtonsBtn");
+  toggle.classList.remove("hidden");
+  toggle.setAttribute("aria-pressed", String(enabled));
   const dot = document.getElementById("telegramButtonsDot");
   if (dot) {
     dot.className = enabled
@@ -2364,6 +2484,15 @@ document.getElementById("esim-container").addEventListener("click", (event) => {
     return;
   }
   const actions = {
+    add: openModal,
+    reset: () => {
+      statusFilter = "all";
+      tagFilter = "";
+      const search = document.getElementById("searchInput");
+      search.value = "";
+      search.focus();
+      filterAndRender();
+    },
     edit: openEditModal,
     renew: openRenewModal,
     history: openRenewalHistory,
@@ -2386,17 +2515,6 @@ document
   .addEventListener("click", (event) => {
     const card = event.target.closest("[data-status-filter]");
     if (card) setStatusFilter(card.dataset.statusFilter);
-  });
-document
-  .getElementById("stats-container")
-  .addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
-      const card = event.target.closest("[data-status-filter]");
-      if (card) {
-        event.preventDefault();
-        setStatusFilter(card.dataset.statusFilter);
-      }
-    }
   });
 document.getElementById("filter-bar").addEventListener("click", (event) => {
   const statusBtn = event.target.closest("[data-status-filter]");
